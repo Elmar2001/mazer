@@ -8,7 +8,6 @@ import {
 import {
   ALL_SOLVER_OVERLAY_MASK,
   applyCellPatch,
-  clearOverlays,
   createGrid,
   OverlayFlag,
   type Grid,
@@ -210,7 +209,12 @@ export class MazeEngine implements MazeEnginePublicApi {
       return;
     }
 
-    clearOverlays(this.grid, ALL_SOLVER_OVERLAY_MASK);
+    // Only cells still carrying overlays from a previous solve need clearing
+    // (generation completion already cleared everything). Emitting them as
+    // patches keeps listeners' grid copies in sync without a full-grid
+    // snapshot or an "everything is dirty" repaint, which blocked the UI
+    // thread for ~0.5s on 200x200 grids.
+    const cleared = this.clearSolverOverlays();
     const graphSnapshot = this.metrics.graph ? { ...this.metrics.graph } : null;
     this.metrics = { ...DEFAULT_METRICS, graph: graphSnapshot };
     this.resetPhaseBudget();
@@ -252,7 +256,9 @@ export class MazeEngine implements MazeEnginePublicApi {
     this.accumulatorMs = 0;
     this.ensureLoop();
 
-    this.emitAllDirty();
+    if (cleared.cells.length > 0) {
+      this.emitPatches(cleared.cells, cleared.patches, undefined);
+    }
   }
 
   pause(): void {
@@ -865,6 +871,26 @@ export class MazeEngine implements MazeEnginePublicApi {
       this.phase = "Solved";
       this.emitPhase();
     }
+  }
+
+  /** Clears solver overlays in place and returns the matching patches. */
+  private clearSolverOverlays(): { cells: number[]; patches: CellPatch[] } {
+    const cells: number[] = [];
+    const patches: CellPatch[] = [];
+    const overlays = this.grid.overlays;
+
+    for (let index = 0; index < this.grid.cellCount; index += 1) {
+      if (((overlays[index] as number) & ALL_SOLVER_OVERLAY_MASK) === 0) {
+        continue;
+      }
+
+      const patch: CellPatch = { index, overlayClear: ALL_SOLVER_OVERLAY_MASK };
+      applyCellPatch(this.grid, patch);
+      cells.push(index);
+      patches.push(patch);
+    }
+
+    return { cells, patches };
   }
 
   /**

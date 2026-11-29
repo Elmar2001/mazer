@@ -161,6 +161,13 @@ export function useMazeEngine(): UseMazeEngineResult {
       }
 
       if (event.type === "patchesApplied") {
+        // Patch-less "everything is dirty" events follow a grid rebuild that
+        // already repainted the canvas; repainting again only blocked the
+        // main thread (two full repaints per generate on large grids).
+        if (event.patches.length === 0) {
+          return;
+        }
+
         const grid = gridRef.current;
         if (grid) {
           for (const patch of event.patches) {
