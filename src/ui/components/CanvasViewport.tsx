@@ -25,6 +25,21 @@ interface AvailableSize {
 /** The frame's 1px border on each side. */
 const FRAME_BORDER_PX = 2;
 
+/**
+ * Wraps a toolbar action. Pointer clicks (detail > 0) release focus afterwards
+ * so the next Space press reaches the global pause/resume shortcut instead
+ * of re-activating the clicked button (or typing into a field that kept
+ * focus). Keyboard activation (detail 0) keeps focus for keyboard users.
+ */
+function toolbarAction(action: () => void) {
+  return (event: MouseEvent<HTMLButtonElement>) => {
+    if (event.detail > 0) {
+      event.currentTarget.blur();
+    }
+    action();
+  };
+}
+
 function swatchStyle(color: string): CSSProperties {
   return { background: color, boxShadow: `0 0 8px ${color}` };
 }
@@ -167,21 +182,21 @@ export function CanvasViewport({ canvasRef, controls }: CanvasViewportProps) {
         </div>
 
         <div className="playbackBar" data-active={canPlaybackControl && !runtime.paused}>
-          <button type="button" className="pbBtn pbGenerate" onClick={controls.generate} aria-label="Generate maze" title="Generate (G)">
+          <button type="button" className="pbBtn pbGenerate" onClick={toolbarAction(controls.generate)} aria-label="Generate maze" title="Generate (G)">
             <span className="pbIcon" aria-hidden="true">&#x25B6;</span> Generate
           </button>
-          <button type="button" className="pbBtn pbSolve" onClick={controls.solve} disabled={!canSolve} aria-label="Solve maze" title="Solve (S)">
+          <button type="button" className="pbBtn pbSolve" onClick={toolbarAction(controls.solve)} disabled={!canSolve} aria-label="Solve maze" title="Solve (S)">
             <span className="pbIcon" aria-hidden="true">&#x26A1;</span> Solve
           </button>
           <div className="pbDivider" />
-          <button type="button" className="pbBtn pbGhost" onClick={controls.pauseResume} disabled={!canPlaybackControl} aria-label={runtime.paused ? "Resume playback" : "Pause playback"} title="Pause / resume (Space)">
+          <button type="button" className="pbBtn pbGhost" onClick={toolbarAction(controls.pauseResume)} disabled={!canPlaybackControl} aria-label={runtime.paused ? "Resume playback" : "Pause playback"} title="Pause / resume (Space)">
             {runtime.paused ? "⏵" : "⏸"}
           </button>
-          <button type="button" className="pbBtn pbGhost" onClick={controls.stepOnce} disabled={!canPlaybackControl} aria-label="Step forward" title="Step (N)">
+          <button type="button" className="pbBtn pbGhost" onClick={toolbarAction(controls.stepOnce)} disabled={!canPlaybackControl} aria-label="Step forward" title="Step (N)">
             &#x23ED;
           </button>
           <div className="pbDivider" />
-          <button type="button" className="pbBtn pbDanger" onClick={controls.reset} aria-label="Reset maze" title="Reset (R)">
+          <button type="button" className="pbBtn pbDanger" onClick={toolbarAction(controls.reset)} aria-label="Reset maze" title="Reset (R)">
             &#x21BB;
           </button>
           <div className="pbSpacer" />
