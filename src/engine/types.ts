@@ -1,3 +1,4 @@
+import type { MazeGraphMetrics } from "@/core/analysis/graphMetrics";
 import type { Grid } from "@/core/grid";
 import type { CellPatch, StepMeta } from "@/core/patches";
 import type { GeneratorPluginId } from "@/core/plugins/generators";
@@ -10,14 +11,7 @@ export type MazePhase =
   | "Solving"
   | "Solved";
 
-export interface MazeGraphMetrics {
-  edgeCount: number;
-  cycleCount: number;
-  deadEndCount: number;
-  junctionCount: number;
-  shortestPathCount: number;
-  shortestPathCountCapped: boolean;
-}
+export type { MazeGraphMetrics } from "@/core/analysis/graphMetrics";
 
 export interface MazeMetrics {
   stepCount: number;
