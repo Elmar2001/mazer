@@ -7,11 +7,14 @@ export interface MazeGraphMetrics {
   junctionCount: number;
   shortestPathCount: number;
   shortestPathCountCapped: boolean;
+  /** Cells on a shortest start-to-goal path (0 when the goal is unreachable). */
+  shortestPathLength: number;
 }
 
 interface ShortestPathCountResult {
   count: number;
   capped: boolean;
+  length: number;
 }
 
 const DEFAULT_PATH_COUNT_CAP = 1_000_000;
@@ -53,6 +56,7 @@ export function analyzeMazeGraph(
     junctionCount,
     shortestPathCount: shortest.count,
     shortestPathCountCapped: shortest.capped,
+    shortestPathLength: shortest.length,
   };
 }
 
@@ -103,6 +107,7 @@ function countShortestPaths(
     return {
       count: 0,
       capped: false,
+      length: 0,
     };
   }
 
@@ -110,6 +115,7 @@ function countShortestPaths(
     return {
       count: 1,
       capped: false,
+      length: 1,
     };
   }
 
@@ -138,6 +144,7 @@ function countShortestPaths(
     return {
       count: 0,
       capped: false,
+      length: 0,
     };
   }
 
@@ -171,5 +178,6 @@ function countShortestPaths(
   return {
     count: Math.floor(counts[goalIndex] as number),
     capped,
+    length: (distances[goalIndex] as number) + 1,
   };
 }

@@ -77,3 +77,32 @@ describe("analyzeMazeGraph", () => {
     expect(stats.cycleCount).toBe(0);
   });
 });
+
+describe("analyzeMazeGraph shortest path length", () => {
+  it("counts the cells on a shortest start-to-goal path", () => {
+    // 3x1 corridor: 0 - 1 - 2
+    const corridor = createGrid(3, 1);
+    carveConnection(corridor, 0, 1);
+    carveConnection(corridor, 1, 2);
+    expect(analyzeMazeGraph(corridor, 0, 2).shortestPathLength).toBe(3);
+
+    // Fully open 3x3: Manhattan distance 4 moves -> 5 cells.
+    const open = createGrid(3, 3);
+    for (let y = 0; y < 3; y += 1) {
+      for (let x = 0; x < 3; x += 1) {
+        const index = y * 3 + x;
+        if (x < 2) carveConnection(open, index, index + 1);
+        if (y < 2) carveConnection(open, index, index + 3);
+      }
+    }
+    const metrics = analyzeMazeGraph(open, 0, 8);
+    expect(metrics.shortestPathLength).toBe(5);
+    expect(metrics.shortestPathCount).toBe(6);
+  });
+
+  it("is zero when the goal is unreachable and one when start is goal", () => {
+    const sealed = createGrid(2, 2);
+    expect(analyzeMazeGraph(sealed, 0, 3).shortestPathLength).toBe(0);
+    expect(analyzeMazeGraph(sealed, 1, 1).shortestPathLength).toBe(1);
+  });
+});

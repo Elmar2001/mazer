@@ -764,9 +764,11 @@ export class MazeEngine implements MazeEnginePublicApi {
     const a = this.solverPrimary.metrics;
     const b = this.solverSecondary.metrics;
 
+    // Exploration effort is combined; path lengths are per solver (see the
+    // battle cards), so the global value tracks the primary solver.
     this.metrics.visitedCount = a.visitedCount + b.visitedCount;
     this.metrics.frontierSize = a.frontierSize + b.frontierSize;
-    this.metrics.pathLength = a.pathLength + b.pathLength;
+    this.metrics.pathLength = a.pathLength;
   }
 
   private applyMetaOverrides(meta?: AlgorithmStepMeta): void {
