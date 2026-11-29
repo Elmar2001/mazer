@@ -18,8 +18,42 @@ import {
   getCompatibleSolverOptions,
   getGeneratorTopology,
 } from "@/ui/constants/algorithms";
+import { COMPACT_LAYOUT_QUERY } from "@/ui/hooks/useHydrateSettings";
 import { useMazeStore } from "@/ui/store/mazeStore";
 import { MazeConfigPanel } from "@/ui/components/MazeConfigPanel";
+
+const SHORTCUTS: ReadonlyArray<readonly [string, string]> = [
+  ["G", "Generate"],
+  ["S", "Solve"],
+  ["Space", "Pause"],
+  ["N", "Step"],
+  ["R", "Reset"],
+  ["D", "New maze"],
+  ["[", "Sidebar"],
+  ["M", "Metrics"],
+  ["T", "Trace"],
+];
+
+function isCompactLayout(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia(COMPACT_LAYOUT_QUERY).matches
+  );
+}
+
+function DiceIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+      <rect x="1.5" y="1.5" width="13" height="13" rx="3" fill="none" stroke="currentColor" strokeWidth="1.4" />
+      <circle cx="5" cy="5" r="1.2" fill="currentColor" />
+      <circle cx="11" cy="5" r="1.2" fill="currentColor" />
+      <circle cx="8" cy="8" r="1.2" fill="currentColor" />
+      <circle cx="5" cy="11" r="1.2" fill="currentColor" />
+      <circle cx="11" cy="11" r="1.2" fill="currentColor" />
+    </svg>
+  );
+}
 
 interface ControlPanelProps {
   controls: MazeControls;
@@ -151,14 +185,23 @@ export function ControlPanel({ controls }: ControlPanelProps) {
   const setShowFrontier = useMazeStore((state) => state.setShowFrontier);
   const setShowPath = useMazeStore((state) => state.setShowPath);
   const toggleSidebar = useMazeStore((state) => state.toggleSidebar);
+  const setSidebarCollapsed = useMazeStore((state) => state.setSidebarCollapsed);
   const toggleMetricsHud = useMazeStore((state) => state.toggleMetricsHud);
   const toggleTraceHud = useMazeStore((state) => state.toggleTraceHud);
+  const toggleFitToView = useMazeStore((state) => state.toggleFitToView);
+  const randomizeSeed = useMazeStore((state) => state.randomizeSeed);
+  const resetSettings = useMazeStore((state) => state.resetSettings);
 
   const [colorPopupOpen, setColorPopupOpen] = useState(false);
 
   const canSolve = runtime.phase === "Generated" || runtime.phase === "Solved";
   const canPlaybackControl =
     runtime.phase === "Generating" || runtime.phase === "Solving";
+
+  const generateNewMaze = useCallback(() => {
+    randomizeSeed();
+    controls.generate();
+  }, [controls, randomizeSeed]);
   const gridWidthMax = getGridWidthMax(settings.gridHeight, settings.cellSize);
   const gridHeightMax = getGridHeightMax(settings.gridWidth, settings.cellSize);
   const cellSizeMax = getCellSizeMax(settings.gridWidth, settings.gridHeight);
@@ -389,9 +432,22 @@ export function ControlPanel({ controls }: ControlPanelProps) {
         }
       }
 
+      if (event.key === "Escape") {
+        // Close the drawer on compact layouts (dialogs handle their own Escape).
+        if (!colorPopupOpen && !ui.sidebarCollapsed && isCompactLayout()) {
+          setSidebarCollapsed(true);
+        }
+        return;
+      }
+
       const key = event.key.toLowerCase();
       if (key === "g") {
         controls.generate();
+        return;
+      }
+
+      if (key === "d") {
+        generateNewMaze();
         return;
       }
 
@@ -433,7 +489,18 @@ export function ControlPanel({ controls }: ControlPanelProps) {
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [canPlaybackControl, canSolve, controls, toggleMetricsHud, toggleTraceHud, toggleSidebar]);
+  }, [
+    canPlaybackControl,
+    canSolve,
+    colorPopupOpen,
+    controls,
+    generateNewMaze,
+    setSidebarCollapsed,
+    toggleMetricsHud,
+    toggleTraceHud,
+    toggleSidebar,
+    ui.sidebarCollapsed,
+  ]);
 
   if (ui.sidebarCollapsed) {
     return (
@@ -497,12 +564,14 @@ export function ControlPanel({ controls }: ControlPanelProps) {
             >
               {runtime.phase}
             </span>
-            <span
-              className={`pill ${runtime.paused ? "pillMuted" : "pillLive"}`}
-              aria-label={`Playback: ${runtime.paused ? "Idle" : "Live"}`}
-            >
-              {runtime.paused ? "Idle" : "Live"}
-            </span>
+            {canPlaybackControl && (
+              <span
+                className={`pill ${runtime.paused ? "pillMuted" : "pillLive"}`}
+                aria-label={`Playback: ${runtime.paused ? "paused" : "running"}`}
+              >
+                {runtime.paused ? "Paused" : "Running"}
+              </span>
+            )}
             {settings.battleMode && (
               <span className="pill pillBattle" aria-label="Battle mode enabled">
                 VS
@@ -511,8 +580,8 @@ export function ControlPanel({ controls }: ControlPanelProps) {
           </div>
         </div>
         <div className="sidebarActions">
-          <Link href="/docs" className="sidebarIconBtn" title="Documentation">?</Link>
-          <button type="button" className="sidebarIconBtn" onClick={toggleSidebar} title="Collapse sidebar ([)">
+          <Link href="/docs" className="sidebarIconBtn" title="Documentation" aria-label="Documentation">?</Link>
+          <button type="button" className="sidebarIconBtn" onClick={toggleSidebar} title="Collapse sidebar ([)" aria-label="Collapse sidebar">
             &#x25C0;
           </button>
         </div>
@@ -673,14 +742,30 @@ export function ControlPanel({ controls }: ControlPanelProps) {
           </select>
         </label>
         {solverFilterNote && <p className="fieldHint">{solverFilterNote}</p>}
-        <label className="field">
-          <span className="fieldLabel">Seed</span>
-          <input
-            type="text"
-            value={settings.seed}
-            onChange={(event) => setSeed(event.currentTarget.value)}
-          />
-        </label>
+        <div className="field">
+          <label className="fieldLabel" htmlFor="maze-seed">Seed</label>
+          <div className="seedRow">
+            <input
+              id="maze-seed"
+              type="text"
+              value={settings.seed}
+              spellCheck={false}
+              autoComplete="off"
+              maxLength={64}
+              onChange={(event) => setSeed(event.currentTarget.value)}
+            />
+            <button
+              type="button"
+              className="seedDiceBtn"
+              onClick={generateNewMaze}
+              title="New random seed and generate (D)"
+              aria-label="Randomize seed and generate a new maze"
+            >
+              <DiceIcon />
+            </button>
+          </div>
+          <p className="fieldHint">The same seed always produces the same maze.</p>
+        </div>
       </AccordionSection>
 
       <AccordionSection title="Battle Mode" icon="&#x2694;" defaultOpen={false}>
@@ -783,6 +868,10 @@ export function ControlPanel({ controls }: ControlPanelProps) {
           <input type="checkbox" checked={settings.showPath} onChange={onCheckboxChange(setShowPath)} />
           <span>Final path</span>
         </label>
+        <label className="toggleRow">
+          <input type="checkbox" checked={ui.fitToView} onChange={() => toggleFitToView()} />
+          <span>Fit maze to view</span>
+        </label>
         <div className="hudToggles">
           <label className="toggleRow">
             <input type="checkbox" checked={ui.showMetricsHud} onChange={() => toggleMetricsHud()} />
@@ -799,7 +888,22 @@ export function ControlPanel({ controls }: ControlPanelProps) {
         <button type="button" className="csGearBtn" onClick={() => setColorPopupOpen(true)} title="Maze Config">
           &#x2699; Maze Config
         </button>
-        <p className="shortcutHint">G generate  S solve  Space pause  N step  R reset  [ sidebar  M metrics  T trace</p>
+        <ul className="shortcutList" aria-label="Keyboard shortcuts">
+          {SHORTCUTS.map(([key, label]) => (
+            <li key={key}>
+              <kbd>{key}</kbd>
+              <span>{label}</span>
+            </li>
+          ))}
+        </ul>
+        <button
+          type="button"
+          className="resetSettingsBtn"
+          onClick={resetSettings}
+          title="Restore every setting to its default"
+        >
+          Restore default settings
+        </button>
       </div>
       {colorPopupOpen && <MazeConfigPanel onClose={() => setColorPopupOpen(false)} />}
     </section>

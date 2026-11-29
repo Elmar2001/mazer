@@ -9,7 +9,13 @@ import {
   getGridHeightMax,
   getGridWidthMax,
 } from "@/config/limits";
-import { useMazeStore } from "@/ui/store/mazeStore";
+import {
+  createRandomSeed,
+  DEFAULT_SETTINGS,
+  sanitizeSettings,
+  sanitizeUi,
+  useMazeStore,
+} from "@/ui/store/mazeStore";
 
 const INITIAL_STATE = useMazeStore.getState();
 const INITIAL_SETTINGS = { ...INITIAL_STATE.settings };
@@ -94,5 +100,94 @@ describe("mazeStore error actions", () => {
     useMazeStore.getState().setError("boom");
     useMazeStore.getState().resetRuntime();
     expect(useMazeStore.getState().runtime.error).toBeNull();
+  });
+});
+
+describe("mazeStore settings persistence helpers", () => {
+  it("sanitizeSettings falls back to defaults for unknown plugin ids", () => {
+    const settings = sanitizeSettings({
+      generatorId: "no-such-generator",
+      solverId: 42,
+      solverBId: "dfs",
+      topologyFilter: "hexagonal",
+    });
+
+    expect(settings.generatorId).toBe(DEFAULT_SETTINGS.generatorId);
+    expect(settings.solverId).toBe(DEFAULT_SETTINGS.solverId);
+    expect(settings.solverBId).toBe("dfs");
+    expect(settings.topologyFilter).toBe("all");
+  });
+
+  it("sanitizeSettings clamps sizes and speed exactly like the setters", () => {
+    const settings = sanitizeSettings({
+      gridWidth: 10_000,
+      gridHeight: -5,
+      cellSize: Number.NaN,
+      speed: 1e9,
+      wallThickness: 5,
+      seed: "x".repeat(500),
+    });
+
+    expect(settings.gridWidth).toBeLessThanOrEqual(getGridWidthMax(settings.gridHeight, settings.cellSize));
+    expect(settings.gridHeight).toBe(GRID_MIN);
+    expect(settings.cellSize).toBe(DEFAULT_SETTINGS.cellSize);
+    expect(settings.speed).toBe(SPEED_MAX);
+    expect(settings.wallThickness).toBe(0.3);
+    expect(settings.seed.length).toBe(64);
+  });
+
+  it("sanitizeSettings keeps only primitive parameters and valid colors", () => {
+    const settings = sanitizeSettings({
+      generatorParams: { loopDensity: 40, bad: { nested: true }, label: "x", flag: false },
+      colorTheme: { wall: "#ffffff", background: 12, pathA: "" },
+    });
+
+    expect(settings.generatorParams).toEqual({ loopDensity: 40, label: "x", flag: false });
+    expect(settings.colorTheme.wall).toBe("#ffffff");
+    expect(settings.colorTheme.background).toBe(DEFAULT_SETTINGS.colorTheme.background);
+    expect(settings.colorTheme.pathA).toBe(DEFAULT_SETTINGS.colorTheme.pathA);
+  });
+
+  it("sanitizeUi accepts booleans only", () => {
+    expect(sanitizeUi({ fitToView: false, sidebarCollapsed: "yes" })).toMatchObject({
+      fitToView: false,
+      sidebarCollapsed: false,
+    });
+  });
+
+  it("randomizeSeed produces a new readable seed", () => {
+    const before = useMazeStore.getState().settings.seed;
+    const seed = useMazeStore.getState().randomizeSeed();
+
+    expect(seed).toMatch(/^[a-z]+-\d{3}$/);
+    expect(seed).not.toBe(before);
+    expect(useMazeStore.getState().settings.seed).toBe(seed);
+  });
+
+  it("createRandomSeed is driven by the supplied random source", () => {
+    expect(createRandomSeed(() => 0)).toBe("amber-100");
+  });
+
+  it("resetSettings restores every default", () => {
+    const store = useMazeStore.getState();
+    store.setSpeed(999);
+    store.setBattleMode(true);
+    store.setColorProperty("wall", "#123456");
+    useMazeStore.getState().resetSettings();
+
+    const { settings } = useMazeStore.getState();
+    expect(settings.speed).toBe(DEFAULT_SETTINGS.speed);
+    expect(settings.battleMode).toBe(false);
+    expect(settings.colorTheme.wall).toBe(DEFAULT_SETTINGS.colorTheme.wall);
+  });
+
+  it("toggles fit-to-view and sets the sidebar state explicitly", () => {
+    const initialFit = useMazeStore.getState().ui.fitToView;
+    useMazeStore.getState().toggleFitToView();
+    expect(useMazeStore.getState().ui.fitToView).toBe(!initialFit);
+    useMazeStore.getState().setSidebarCollapsed(true);
+    expect(useMazeStore.getState().ui.sidebarCollapsed).toBe(true);
+    useMazeStore.getState().setSidebarCollapsed(false);
+    expect(useMazeStore.getState().ui.sidebarCollapsed).toBe(false);
   });
 });

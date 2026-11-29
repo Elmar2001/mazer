@@ -113,3 +113,13 @@ export function getCompatibleSolverOptions(topology: MazeTopology): SolverOption
     option.solverCompatibility.topologies.includes(topology),
   );
 }
+
+/** Plain display name of a generator (without catalog annotations). */
+export function getGeneratorLabel(generatorId: string): string {
+  return GENERATOR_BY_ID.get(generatorId as GeneratorOption["id"])?.label ?? generatorId;
+}
+
+/** Plain display name of a solver (without catalog annotations). */
+export function getSolverLabel(solverId: string): string {
+  return SOLVER_BY_ID.get(solverId as SolverOption["id"])?.label ?? solverId;
+}

@@ -23,6 +23,7 @@
   --rose-glow: rgba(255, 42, 95, 0.2);
   --sidebar-w: 280px;
   --sidebar-collapsed-w: 56px;
+  --inspector-w: 340px;
   --radius-sm: 8px;
   --radius-md: 12px;
   --radius-lg: 18px;
@@ -72,6 +73,12 @@ body {
   animation: shellIgnition var(--duration-cinematic) var(--ease-cinematic) both;
 }
 
+/*
+ * Static scanline texture. It used to animate background-position with
+ * mix-blend-mode on a full-screen fixed layer, which forced a full repaint
+ * (and a re-blur of every glass panel above it) on every frame: ~8 fps while
+ * a maze animated on machines without GPU compositing.
+ */
 .appShell::before {
   content: "";
   position: fixed;
@@ -82,13 +89,11 @@ body {
   background:
     linear-gradient(90deg, transparent 0, rgba(0, 240, 255, 0.02) 48%, transparent 54%),
     repeating-linear-gradient(180deg, transparent 0 11px, rgba(255, 255, 255, 0.006) 12px);
-  mix-blend-mode: screen;
-  animation: deckSignalDrift 16s linear infinite;
+  transition: opacity var(--duration-state) ease;
 }
 
 .appShell[data-paused="false"]::before {
   opacity: 0.36;
-  animation-duration: 9s;
 }
 
 .appShell > * {
@@ -113,7 +118,52 @@ body {
   min-width: 0;
   min-height: 0;
   display: grid;
-  grid-template-rows: 1fr;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+}
+
+/* Metrics and trace live in their own column so they never cover the maze. */
+.canvasArea[data-inspector="true"] {
+  grid-template-columns: minmax(0, 1fr) var(--inspector-w);
+}
+
+.stage {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+}
+
+.inspector {
+  position: sticky;
+  top: 0;
+  height: 100vh;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 16px 16px 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.1) transparent;
+  animation: hudLiftIn var(--duration-panel) var(--ease-cinematic);
+}
+
+.inspector .metricsPanel {
+  flex: 0 0 auto;
+}
+
+.inspector .tracePanel {
+  flex: 1 1 auto;
+  min-height: 240px;
+  max-height: none;
+}
+
+.mobileMenuBtn {
+  display: none;
+}
+
+.sidebarBackdrop {
+  display: none;
 }
 
 .commandDeck {
@@ -154,6 +204,7 @@ body {
 }
 
 .commandEyebrow {
+  white-space: nowrap;
   color: var(--text-dim);
   font-size: 0.58rem;
   font-weight: 700;
@@ -193,6 +244,7 @@ body {
 }
 
 .commandDeckStats span:first-child {
+  flex-shrink: 0;
   color: var(--cyan);
   border-color: rgba(0, 240, 255, 0.15);
   background: rgba(0, 240, 255, 0.03);
@@ -635,7 +687,7 @@ body {
 
 .sliderRow {
   display: grid;
-  grid-template-columns: 1fr 62px;
+  grid-template-columns: 1fr 74px;
   align-items: center;
   gap: 10px;
 }
@@ -907,7 +959,7 @@ input[type="range"]::-webkit-slider-thumb:hover {
     repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.005) 0 1px, transparent 1px 40px),
     repeating-linear-gradient(0deg, rgba(255, 255, 255, 0.005) 0 1px, transparent 1px 40px);
   transform: translate3d(0, 0, 0);
-  animation: atmosphereScan 15s linear infinite;
+  transition: opacity var(--duration-state) ease;
 }
 
 .canvasVignette {
@@ -923,7 +975,6 @@ input[type="range"]::-webkit-slider-thumb:hover {
 
 .canvasViewport[data-paused="true"] .canvasAtmosphere {
   opacity: 0.2;
-  animation-play-state: paused;
 }
 
 .canvasViewport[data-phase="solving"] .canvasAtmosphere {
@@ -967,7 +1018,6 @@ input[type="range"]::-webkit-slider-thumb:hover {
   background:
     linear-gradient(180deg, transparent, rgba(0, 240, 255, 0.08), transparent),
     repeating-linear-gradient(180deg, transparent 0 11px, rgba(255, 255, 255, 0.01) 12px);
-  mix-blend-mode: screen;
   transform: translateY(-100%);
 }
 
@@ -1063,18 +1113,62 @@ canvas {
   border-color: var(--amber);
 }
 
+/* transform/opacity only: animating filter repaints every frame. */
 @keyframes cornerPulse {
-  0% { transform: scale(1.0); filter: drop-shadow(0 0 1px var(--cyan-glow)); }
-  100% { transform: scale(1.1); filter: drop-shadow(0 0 4px var(--cyan)); }
+  0% { transform: scale(1.0); opacity: 0.75; }
+  100% { transform: scale(1.1); opacity: 1; }
 }
 
 /* ─── Canvas Legend ─── */
-.canvasLegend {
+/*
+ * Bottom dock: legend and playback controls side by side when the stage is
+ * wide enough, stacked (legend above) otherwise. A container query keys off
+ * the stage width, which also shrinks when the inspector column is shown.
+ */
+.stage {
+  container-type: inline-size;
+  container-name: stage;
+}
+
+.stageDock {
   position: absolute;
-  bottom: 24px;
-  left: 24px;
+  left: 16px;
+  right: 16px;
+  bottom: 16px;
   z-index: 18;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: end;
+  gap: 8px 12px;
+  pointer-events: none;
+}
+
+.stageDock > * {
+  pointer-events: auto;
+}
+
+@container stage (max-width: 1040px) {
+  .stageDock {
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: center;
+  }
+
+  .stageDock .canvasLegend {
+    grid-column: 1;
+    justify-self: center;
+  }
+
+  .stageDock .playbackBar {
+    grid-column: 1;
+  }
+}
+
+.canvasLegend {
+  grid-column: 1;
+  justify-self: start;
   display: flex;
+  flex-wrap: wrap;
+  max-width: 100%;
   align-items: center;
   gap: 12px;
   padding: 8px 16px;
@@ -1122,11 +1216,11 @@ canvas {
 
 /* ─── Playback Bar (Capsule Style) ─── */
 .playbackBar {
-  position: absolute;
-  bottom: 24px;
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 18;
+  /* Positioned by .stageDock (it used `left: 50%; transform: translateX(-50%)`,
+     which the hudLiftIn animation overrode, so the bar sat off-centre). */
+  position: relative;
+  grid-column: 2;
+  max-width: 100%;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -1261,26 +1355,7 @@ canvas {
   border: 1px solid rgba(255, 255, 255, 0.04);
 }
 
-/* ─── Floating HUD Cards ─── */
-.hudMetrics,
-.hudTrace {
-  position: absolute;
-  z-index: 15;
-  animation: hudLiftIn var(--duration-panel) var(--ease-cinematic);
-}
-
-.hudMetrics {
-  top: 80px;
-  right: 24px;
-  width: 240px;
-}
-
-.hudTrace {
-  top: 80px;
-  left: 24px;
-  width: 320px;
-  max-height: calc(100vh - 220px);
-}
+/* ─── HUD Cards (inspector column) ─── */
 
 .hudHeader {
   display: flex;
@@ -1616,8 +1691,9 @@ canvas {
 
 .traceBattleGrid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 8px;
+  grid-template-columns: minmax(0, 1fr);
+  grid-auto-rows: minmax(0, 1fr);
+  gap: 10px;
   min-height: 0;
 }
 
@@ -2121,20 +2197,6 @@ button:disabled {
   }
 }
 
-@keyframes deckSignalDrift {
-  from { background-position: -36vw 0, 0 0; }
-  to { background-position: 36vw 0, 0 48px; }
-}
-
-@keyframes atmosphereScan {
-  from {
-    background-position: 50% 50%, -30vw 0, 0 0, 0 0;
-  }
-  to {
-    background-position: 50% 50%, 30vw 0, 46px 0, 0 46px;
-  }
-}
-
 @keyframes frameSweep {
   from { transform: translateY(-100%); }
   to { transform: translateY(100%); }
@@ -2200,59 +2262,130 @@ button:disabled {
 }
 
 /* ─── Responsive ─── */
-@media (max-width: 900px) {
-  .appShell {
-    grid-template-columns: 1fr;
+@media (max-width: 1180px) {
+  /* Not enough room for a side column: run details flow below the stage. */
+  .canvasArea[data-inspector="true"] {
+    grid-template-columns: minmax(0, 1fr);
   }
 
+  .inspector {
+    position: static;
+    height: auto;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+    align-items: start;
+    padding: 0 16px 24px;
+    overflow: visible;
+  }
+
+  .inspector .tracePanel {
+    max-height: 460px;
+  }
+}
+
+@media (max-width: 900px) {
+  .appShell,
+  .appShell.sidebarCollapsed {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  /* The sidebar becomes an off-canvas drawer. */
   .sidebar {
     position: fixed;
     top: 0;
     left: 0;
     z-index: 30;
-    width: var(--sidebar-w);
+    width: min(var(--sidebar-w), 88vw);
+    transition: transform var(--duration-panel) var(--ease-panel);
   }
 
+  .sidebar .controlPanel {
+    background: rgba(6, 6, 12, 0.97);
+    box-shadow: 24px 0 60px rgba(0, 0, 0, 0.6);
+  }
+
+  /* Hidden drawer: also out of the focus order and accessibility tree. */
   .appShell.sidebarCollapsed .sidebar {
-    width: var(--sidebar-collapsed-w);
+    transform: translateX(-105%);
+    visibility: hidden;
+    pointer-events: none;
+    transition:
+      transform var(--duration-panel) var(--ease-panel),
+      visibility 0s linear var(--duration-panel);
   }
 
-  .canvasArea {
-    height: 100vh;
+  .sidebarBackdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 25;
+    background: rgba(2, 2, 5, 0.6);
+    backdrop-filter: blur(2px);
+    -webkit-backdrop-filter: blur(2px);
+  }
+
+  .mobileMenuBtn {
+    position: absolute;
+    top: 12px;
+    left: 12px;
+    z-index: 20;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 40px;
+    height: 40px;
+    border-radius: var(--radius-md);
+    border: 1px solid rgba(0, 240, 255, 0.2);
+    background: rgba(6, 6, 12, 0.85);
+    color: var(--cyan);
+    font-size: 1.1rem;
+    cursor: pointer;
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+  }
+
+  .mobileMenuBtn:focus-visible {
+    outline: 2px solid var(--cyan);
+    outline-offset: 2px;
   }
 
   .commandDeck {
-    top: 10px;
-    left: calc(var(--sidebar-collapsed-w) + 8px);
-    right: 8px;
+    top: 12px;
+    left: 64px;
+    right: 12px;
     max-width: none;
     transform: none;
     animation-name: commandDeckMobileIn;
   }
 
-  .appShell:not(.sidebarCollapsed) .commandDeck {
-    opacity: 0;
-    pointer-events: none;
-  }
-
   .commandDeckStats span {
     max-width: 110px;
-  }
-
-  .hudMetrics {
-    top: 64px;
-    right: 8px;
-    width: 180px;
-  }
-
-  .hudTrace {
-    display: none;
   }
 }
 
 @media (max-width: 680px) {
   .canvasScroller {
-    padding: 78px 14px 22px;
+    padding: 112px 12px 150px;
+  }
+
+  .stageDock {
+    left: 10px;
+    right: 10px;
+    bottom: 12px;
+  }
+
+  .canvasLegend {
+    justify-content: center;
+    gap: 6px 10px;
+    border-radius: var(--radius-md);
+  }
+
+  .playbackBar {
+    justify-content: center;
+  }
+
+  .pbStat,
+  .pbSpacer {
+    display: none;
   }
 
   .commandDeck {
@@ -2877,4 +3010,139 @@ button:disabled {
   .archHeader {
     padding: 0.5rem 1rem;
   }
+}
+
+/* ─── Seed, shortcuts, settings ─── */
+.seedRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 6px;
+}
+
+.seedDiceBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  border-radius: var(--radius-sm);
+  border: 1px solid rgba(0, 255, 170, 0.25);
+  background: rgba(0, 255, 170, 0.05);
+  color: var(--emerald);
+  cursor: pointer;
+  transition: all var(--duration-fast) ease;
+}
+
+.seedDiceBtn:hover {
+  background: rgba(0, 255, 170, 0.12);
+  border-color: rgba(0, 255, 170, 0.45);
+  box-shadow: 0 0 12px var(--emerald-glow);
+  transform: rotate(-8deg);
+}
+
+.seedDiceBtn:focus-visible,
+.resetSettingsBtn:focus-visible {
+  outline: 2px solid var(--cyan);
+  outline-offset: 2px;
+}
+
+.shortcutList {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.shortcutList li {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  color: var(--text-dim);
+  font-size: 0.6rem;
+}
+
+.shortcutList span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.shortcutList kbd {
+  flex-shrink: 0;
+  min-width: 18px;
+  padding: 1px 4px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-bottom-width: 2px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--text-secondary);
+  font-family: var(--font-mono), monospace;
+  font-size: 0.58rem;
+  text-align: center;
+}
+
+.resetSettingsBtn {
+  justify-self: center;
+  padding: 2px 6px;
+  border: none;
+  background: none;
+  color: var(--text-dim);
+  font-size: 0.62rem;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.resetSettingsBtn:hover {
+  color: var(--rose);
+}
+
+/* ─── Result badges ─── */
+.pathQuality {
+  margin-left: 6px;
+  padding: 0 5px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 166, 0, 0.35);
+  color: var(--amber);
+  font-size: 0.6em;
+  font-style: normal;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  vertical-align: middle;
+}
+
+.pathOptimal {
+  border-color: rgba(0, 255, 170, 0.35);
+  color: var(--emerald);
+}
+
+.battleTone {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  margin-right: 2px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.06);
+  font-family: var(--font-mono), monospace;
+  font-size: 0.6rem;
+}
+
+.battleCard[data-status="solved"] .battleStatus {
+  color: var(--emerald);
+}
+
+.battleCard[data-status="no path"] .battleStatus {
+  color: var(--rose);
+}
+
+.scaleBadge {
+  padding-left: 10px;
+  border-left: 1px solid rgba(255, 255, 255, 0.1);
+  font-family: var(--font-mono), monospace;
+  color: var(--text-dim);
+  font-size: 0.64rem;
 }
