@@ -609,9 +609,10 @@ export function ControlPanel({ controls }: ControlPanelProps) {
             ))}
           </div>
         </div>
-        <label className="field">
-          <span className="fieldLabel">Generator</span>
+        <div className="field">
+          <label className="fieldLabel" htmlFor="maze-generator">Generator</label>
           <select
+            id="maze-generator"
             value={settings.generatorId}
             onChange={onGeneratorChange}
           >
@@ -623,7 +624,7 @@ export function ControlPanel({ controls }: ControlPanelProps) {
               </optgroup>
             ))}
           </select>
-        </label>
+        </div>
         {generatorParamSchema.map((param) => {
           if (param.type === "number") {
             const value =
@@ -639,6 +640,7 @@ export function ControlPanel({ controls }: ControlPanelProps) {
                 <div className="sliderRow">
                   <input
                     type="range"
+                    aria-label={param.label}
                     min={param.min}
                     max={param.max}
                     step={param.step ?? 1}
@@ -650,6 +652,7 @@ export function ControlPanel({ controls }: ControlPanelProps) {
                   <input
                     className="sliderNumber"
                     type="number"
+                    aria-label={param.label}
                     min={param.min}
                     max={param.max}
                     step={param.step ?? 1}
@@ -688,9 +691,10 @@ export function ControlPanel({ controls }: ControlPanelProps) {
               ? (settings.generatorParams[param.key] as string)
               : param.defaultValue;
           return (
-            <label key={param.key} className="field">
-              <span className="fieldLabel">{param.label}</span>
+            <div key={param.key} className="field">
+              <label className="fieldLabel" htmlFor={`gen-param-${param.key}`}>{param.label}</label>
               <select
+                id={`gen-param-${param.key}`}
                 value={value}
                 onChange={(event) => updateGeneratorParam(param.key, event.currentTarget.value)}
               >
@@ -700,7 +704,7 @@ export function ControlPanel({ controls }: ControlPanelProps) {
                   </option>
                 ))}
               </select>
-            </label>
+            </div>
           );
         })}
         {selectedTopology === "loopy-planar" &&
@@ -729,9 +733,9 @@ export function ControlPanel({ controls }: ControlPanelProps) {
               </button>
             </div>
           )}
-        <label className="field">
-          <span className="fieldLabel">Solver</span>
-          <select value={settings.solverId} onChange={onSolverAChange}>
+        <div className="field">
+          <label className="fieldLabel" htmlFor="maze-solver">Solver</label>
+          <select id="maze-solver" value={settings.solverId} onChange={onSolverAChange}>
             {groupedSolverOptions.map((group) => (
               <optgroup key={group.label} label={group.label}>
                 {group.options.map((option) => (
@@ -740,7 +744,7 @@ export function ControlPanel({ controls }: ControlPanelProps) {
               </optgroup>
             ))}
           </select>
-        </label>
+        </div>
         {solverFilterNote && <p className="fieldHint">{solverFilterNote}</p>}
         <div className="field">
           <label className="fieldLabel" htmlFor="maze-seed">Seed</label>
@@ -778,9 +782,10 @@ export function ControlPanel({ controls }: ControlPanelProps) {
           />
           <span>Compare two solvers</span>
         </label>
-        <label className="field">
-          <span className="fieldLabel">Solver B</span>
+        <div className="field">
+          <label className="fieldLabel" htmlFor="maze-solver-b">Solver B</label>
           <select
+            id="maze-solver-b"
             value={settings.solverBId}
             onChange={onSolverBChange}
             disabled={!settings.battleMode}
@@ -793,7 +798,7 @@ export function ControlPanel({ controls }: ControlPanelProps) {
               </optgroup>
             ))}
           </select>
-        </label>
+        </div>
         {settings.battleMode && (
           <div className="battleLegend">
             <span className="legendItem">
@@ -813,8 +818,8 @@ export function ControlPanel({ controls }: ControlPanelProps) {
             <span className="sliderValue">{settings.speed} sps</span>
           </div>
           <div className="sliderRow">
-            <input type="range" min={SPEED_MIN} max={SPEED_MAX} value={settings.speed} onChange={(e) => setSpeed(Number(e.currentTarget.value))} />
-            <input className="sliderNumber" type="number" min={SPEED_MIN} max={SPEED_MAX} value={settings.speed} onChange={onNumberChange(setSpeed)} />
+            <input type="range" aria-label="Speed (steps per second)" min={SPEED_MIN} max={SPEED_MAX} value={settings.speed} onChange={(e) => setSpeed(Number(e.currentTarget.value))} />
+            <input className="sliderNumber" type="number" aria-label="Speed (steps per second)" min={SPEED_MIN} max={SPEED_MAX} value={settings.speed} onChange={onNumberChange(setSpeed)} />
           </div>
         </div>
         <div className="sliderField">
@@ -823,8 +828,8 @@ export function ControlPanel({ controls }: ControlPanelProps) {
             <span className="sliderValue">{settings.gridWidth}</span>
           </div>
           <div className="sliderRow">
-            <input type="range" min={GRID_MIN} max={gridWidthMax} value={settings.gridWidth} onChange={(e) => setGridWidth(Number(e.currentTarget.value))} />
-            <input className="sliderNumber" type="number" min={GRID_MIN} max={gridWidthMax} value={settings.gridWidth} onChange={onNumberChange(setGridWidth)} />
+            <input type="range" aria-label="Grid width (cells)" min={GRID_MIN} max={gridWidthMax} value={settings.gridWidth} onChange={(e) => setGridWidth(Number(e.currentTarget.value))} />
+            <input className="sliderNumber" type="number" aria-label="Grid width (cells)" min={GRID_MIN} max={gridWidthMax} value={settings.gridWidth} onChange={onNumberChange(setGridWidth)} />
           </div>
         </div>
         <div className="sliderField">
@@ -833,8 +838,8 @@ export function ControlPanel({ controls }: ControlPanelProps) {
             <span className="sliderValue">{settings.gridHeight}</span>
           </div>
           <div className="sliderRow">
-            <input type="range" min={GRID_MIN} max={gridHeightMax} value={settings.gridHeight} onChange={(e) => setGridHeight(Number(e.currentTarget.value))} />
-            <input className="sliderNumber" type="number" min={GRID_MIN} max={gridHeightMax} value={settings.gridHeight} onChange={onNumberChange(setGridHeight)} />
+            <input type="range" aria-label="Grid height (cells)" min={GRID_MIN} max={gridHeightMax} value={settings.gridHeight} onChange={(e) => setGridHeight(Number(e.currentTarget.value))} />
+            <input className="sliderNumber" type="number" aria-label="Grid height (cells)" min={GRID_MIN} max={gridHeightMax} value={settings.gridHeight} onChange={onNumberChange(setGridHeight)} />
           </div>
         </div>
         <div className="sliderField">
@@ -843,8 +848,8 @@ export function ControlPanel({ controls }: ControlPanelProps) {
             <span className="sliderValue">{settings.cellSize}px</span>
           </div>
           <div className="sliderRow">
-            <input type="range" min={CELL_MIN} max={cellSizeMax} value={settings.cellSize} onChange={(e) => setCellSize(Number(e.currentTarget.value))} />
-            <input className="sliderNumber" type="number" min={CELL_MIN} max={cellSizeMax} value={settings.cellSize} onChange={onNumberChange(setCellSize)} />
+            <input type="range" aria-label="Cell size (pixels)" min={CELL_MIN} max={cellSizeMax} value={settings.cellSize} onChange={(e) => setCellSize(Number(e.currentTarget.value))} />
+            <input className="sliderNumber" type="number" aria-label="Cell size (pixels)" min={CELL_MIN} max={cellSizeMax} value={settings.cellSize} onChange={onNumberChange(setCellSize)} />
           </div>
         </div>
         <div className="presetRow">

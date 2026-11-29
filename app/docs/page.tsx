@@ -9,6 +9,11 @@ import {
 } from "@/ui/docs/algorithmDocs";
 import { getAlgorithmInventor } from "@/ui/constants/llmAttribution";
 
+export const metadata = {
+  title: "Algorithm Docs — Mazer",
+  description: "How every maze generator and solver in Mazer works, with complexity, pros and cons.",
+};
+
 const GENERATOR_META_BY_ID = new Map(
   generatorPlugins.map((plugin) => [plugin.id, plugin]),
 );
