@@ -54,7 +54,7 @@ AlgorithmStepMeta = {
 }
 ```
 
-`line` is mandatory in every returned `meta`. The trace panel does `pseudocode[activeLine - 1]`, so off-by-one is silent but wrong.
+`line` is mandatory in every returned `meta`. The trace panel does `pseudocode[activeLine - 1]`, so off-by-one is silent but wrong. `tests/core/algorithmCatalog.test.ts` runs every plugin and fails if it reports a line outside its pseudocode. Pure aliases that delegate to another stepper must share the canonical pseudocode (`*_PSEUDOCODE_ALIAS_SOURCES` in `src/ui/docs/`).
 
 ---
 
@@ -308,9 +308,38 @@ getOpenNeighbors(grid, index): number[]
 buildPath(startIndex, goalIndex, parents: Int32Array): number[]
 // Returns [] if no path. Walk goal → start via parents[], then reverse.
 
-// Manhattan distance heuristic
+// Raw distances (no weave correction)
 manhattan(width, fromIndex, toIndex): number
+euclidean(width, fromIndex, toIndex): number
+
+// Admissible + consistent distance-to-goal heuristic for ANY topology.
+// Weave tunnels move two cells for one step, so raw Manhattan/Euclidean
+// overestimate there; this halves the distance when the grid has tunnels.
+// Use it for every solver that promises optimal paths (A*, IDA*, fringe...).
+createDistanceHeuristic(grid, goalIndex, "manhattan" | "euclidean"): (index) => number
+
+// Binary min-heap keyed by (priority, tieBreak, insertion order)
+new MinHeap(); heap.push(priority, tieBreak, value); heap.pop(); heap.size
+
+// Turn a walk with revisits into a simple path (chronological loop erasure)
+eraseLoops(walk): number[]
 ```
+
+Priority-queue solvers (Dijkstra, A*, A* Euclidean, Weighted A*, Greedy
+Best-First) are thin configurations of `createBestFirstSearch(grid, options,
+{ heuristic, heuristicWeight, usePathCost })` in `solvers/bestFirstSearch.ts`.
+
+`options.stepBudget` (optional) is the number of steps the engine will run
+before its watchdog stops the phase. Incomplete solvers should finish (as
+unsolved) before reaching it instead of being cut off — see `randomMouse.ts`.
+
+### Solver contract (enforced by `tests/core/solvers.test.ts`)
+
+- Terminate on their own (within `computeStepBudget`) when the goal is unreachable.
+- The cells painted with `OverlayFlag.Path` must be exactly the reported `pathLength`
+  and contain a walkable start-to-goal chain (loop-erase walks before painting).
+- Leave no `Current` overlay behind when `done: true`.
+- Solvers that promise shortest paths must stay optimal on weave mazes.
 
 ## Generator Utilities (`grid.ts`, imported in generators)
 

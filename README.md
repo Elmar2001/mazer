@@ -47,10 +47,16 @@ Deterministic maze generation and solving visualizer built with Next.js App Rout
   - grid width/height
   - cell size
   - play/pause/step/reset/generate/solve
-  - deterministic seed input
+  - deterministic seed input, plus a one-click "new random maze" (also the `D` key)
   - topology-aware solver compatibility filtering
   - visited/frontier/path visibility toggles
   - live generator/solver pseudocode trace with active-line highlighting
+  - "fit maze to view" scaling (default on) so large mazes never need scrolling
+  - settings and panel layout remembered between visits (localStorage, validated on load)
+- Layout: metrics and trace live in an inspector column (below the stage on narrower
+  screens) so they never cover the maze; on phones the controls are an off-canvas drawer
+- Keyboard shortcuts: `G` generate, `S` solve, `Space` pause/resume, `N` step, `R` reset,
+  `D` new random maze, `[` sidebar, `M` metrics, `T` trace, `Esc` close drawer/dialog
 - speed slider range: `1..16000` steps/sec
 - Metrics panel:
   - step count
@@ -61,8 +67,10 @@ Deterministic maze generation and solving visualizer built with Next.js App Rout
   - actual throughput (steps/s)
   - patch + dirty-cell volume
   - engine compute time + utilization estimate
-  - graph richness stats after generation (`edgeCount`, `cycleCount`, `deadEndCount`, `junctionCount`, `shortestPathCount`)
-  - per-solver comparison cards in battle mode (status, throughput, visited/frontier/path, patches)
+  - graph richness stats after generation (`edgeCount`, `cycleCount`, `deadEndCount`, `junctionCount`, `shortestPathCount`, `shortestPathLength`)
+  - path quality badge: `optimal` or `+N` cells compared with the true shortest path
+  - per-solver comparison cards in battle mode (status, steps, visited, path quality) and a
+    verdict decided by steps, then path length, then cells visited
 - Full algorithm list, pseudocode, complexity, and topology/compatibility notes: `/docs`
 
 ## Architecture
@@ -74,9 +82,11 @@ Deterministic maze generation and solving visualizer built with Next.js App Rout
   - `analysis/graphMetrics.ts`: topology/graph richness metrics + shortest-route counting
   - `plugins/*`: generator/solver interfaces and plugin implementations
 - `src/engine/`
-  - `MazeEngine.ts`: phase state machine, RAF scheduler, patch application, dirty-cell emission, graph metric snapshotting at `Generated`
+  - `MazeEngine.ts`: phase state machine, RAF scheduler with a per-frame compute budget, patch application, dirty-cell emission, step-budget watchdog, phase-completion overlay cleanup, graph metric snapshotting at `Generated`
+  - `mazeWorkerRuntime.ts` / `maze.worker.ts`: runs the engine in a Web Worker (in-thread fallback)
 - `src/render/`
   - `CanvasRenderer.ts`: DPR-aware canvas rendering + dirty-cell redraw
+  - `wallGeometry.ts`: wall strips and corner posts (solid joints, full-width outer border)
 - `src/ui/`
   - Zustand store (`store/mazeStore.ts`)
   - engine hook (`hooks/useMazeEngine.ts`)
@@ -91,6 +101,16 @@ npm run dev
 
 Open [http://localhost:3000](http://localhost:3000).
 Algorithm reference page: [http://localhost:3000/docs](http://localhost:3000/docs).
+
+The app is a static export (`output: "export"`, `trailingSlash: true`). To preview the
+production build:
+
+```bash
+npm run build
+npm run start   # serves ./out on http://localhost:3000 (PORT env var to change)
+```
+
+The `out/` directory can be deployed to any static host as-is.
 
 ## Tests
 
@@ -113,7 +133,11 @@ Current tests cover:
 - deterministic RNG behavior
 - deterministic generator outputs for identical seeds
 - basic generator correctness (connectivity + topology-specific invariants)
-- solver correctness and shortest-path optimality checks (BFS, Dijkstra, Bellman-Ford)
+- solver correctness and shortest-path optimality checks (every optimal solver, including on weave mazes with tunnel moves)
+- every solver terminating on its own when the goal is unreachable, painting exactly the path it reports, and leaving no "current" markers behind
+- every plugin only reporting pseudocode lines that exist
+- engine contracts: pause/resume snapshots, final battle metrics, overlay cleanup, frame compute budget, step budget
+- wall geometry (corner posts, boundary strips), store persistence sanitization, battle verdict labels
 - graph metric correctness (cycles, dead ends, shortest-route counting, tunnel traversal)
 - visualization pacing regressions (including Bellman-Ford progression on open/loopy graphs)
 - documentation/pseudocode coverage for all registered plugins
