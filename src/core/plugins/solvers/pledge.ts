@@ -11,8 +11,18 @@ const DIRS = [
   { dx: -1, dy: 0, wall: WallFlag.West },
 ] as const;
 
+/**
+ * Pledge is designed to escape to an exterior exit; with an interior or
+ * unreachable goal it can circle forever. In a perfect maze a successful
+ * run needs about two moves per cell (one full wall-follow traversal), so a
+ * generous multiple of the cell count is a safe "give up" bound.
+ */
+const MAX_MOVES_PER_CELL = 12;
+
 interface PledgeContext {
   grid: Grid;
+  moves: number;
+  maxMoves: number;
   startIndex: number;
   goalIndex: number;
   started: boolean;
@@ -45,6 +55,8 @@ export const pledgeSolver: SolverPlugin<SolverRunOptions, AlgorithmStepMeta> = {
 
     const context: PledgeContext = {
       grid,
+      moves: 0,
+      maxMoves: Math.max(64, grid.cellCount * MAX_MOVES_PER_CELL),
       startIndex: options.startIndex,
       goalIndex: options.goalIndex,
       started: false,
@@ -135,6 +147,19 @@ function stepPledge(context: PledgeContext) {
     };
   }
 
+  if (context.moves >= context.maxMoves) {
+    return {
+      done: true,
+      patches,
+      meta: {
+        line: 6,
+        solved: false,
+        visitedCount: context.visitedCount,
+        frontierSize: 0,
+      },
+    };
+  }
+
   let line = 2;
   let nextMove: { index: number; direction: number } | null = null;
 
@@ -183,6 +208,7 @@ function stepPledge(context: PledgeContext) {
   const previous = context.current;
   const next = nextMove.index;
   context.current = next;
+  context.moves += 1;
 
   if (context.discovered[next] === 0) {
     context.discovered[next] = 1;

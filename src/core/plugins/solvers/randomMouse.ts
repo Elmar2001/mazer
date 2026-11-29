@@ -5,6 +5,23 @@ import type { AlgorithmStepMeta, SolverRunOptions } from "@/core/plugins/types";
 import { buildPath, getOpenNeighbors } from "@/core/plugins/solvers/helpers";
 import type { RandomSource } from "@/core/rng";
 
+/**
+ * Classic "random mouse": follow the current passage and only choose
+ * randomly at junctions, never reversing unless the passage dead-ends.
+ * A memoryless random walk (which may reverse at every step) needs
+ * O(n^2) moves on long corridors and practically never finishes large
+ * mazes; the classic rule crosses corridors in a single sweep.
+ *
+ * The mouse has no memory, so its time to reach the goal is heavy-tailed.
+ * It keeps going for almost the whole step budget the engine grants
+ * (`options.stepBudget`) and then gives up, reported as unsolved, instead of
+ * being cut off by the engine watchdog. Without a budget it falls back to
+ * FALLBACK_MOVES_PER_CELL moves per cell.
+ */
+const FALLBACK_MOVES_PER_CELL = 60;
+/** Steps kept in reserve below the engine budget (start step + final step). */
+const BUDGET_RESERVE_STEPS = 4;
+
 interface RandomMouseContext {
   grid: Grid;
   rng: RandomSource;
@@ -12,6 +29,9 @@ interface RandomMouseContext {
   goalIndex: number;
   started: boolean;
   current: number;
+  previous: number;
+  moves: number;
+  maxMoves: number;
   parents: Int32Array;
   discovered: Uint8Array;
   visited: Uint8Array;
@@ -32,6 +52,9 @@ export const randomMouseSolver: SolverPlugin<SolverRunOptions, AlgorithmStepMeta
       goalIndex: options.goalIndex,
       started: false,
       current: options.startIndex,
+      previous: -1,
+      moves: 0,
+      maxMoves: resolveMoveLimit(options.stepBudget, grid.cellCount),
       parents,
       discovered: new Uint8Array(grid.cellCount),
       visited: new Uint8Array(grid.cellCount),
@@ -115,7 +138,7 @@ function stepRandomMouse(context: RandomMouseContext) {
   }
 
   const options = getOpenNeighbors(context.grid, context.current);
-  if (options.length === 0) {
+  if (options.length === 0 || context.moves >= context.maxMoves) {
     return {
       done: true,
       patches,
@@ -128,9 +151,15 @@ function stepRandomMouse(context: RandomMouseContext) {
     };
   }
 
+  const forward =
+    options.length > 1
+      ? options.filter((neighbor) => neighbor !== context.previous)
+      : options;
   const previous = context.current;
-  const next = options[context.rng.nextInt(options.length)] as number;
+  const next = forward[context.rng.nextInt(forward.length)] as number;
+  context.previous = previous;
   context.current = next;
+  context.moves += 1;
 
   if (context.discovered[next] === 0) {
     context.discovered[next] = 1;
@@ -182,4 +211,12 @@ function stepRandomMouse(context: RandomMouseContext) {
       frontierSize: 1,
     },
   };
+}
+
+function resolveMoveLimit(stepBudget: number | undefined, cellCount: number): number {
+  if (typeof stepBudget === "number" && Number.isFinite(stepBudget) && stepBudget > 0) {
+    return Math.max(1, Math.floor(stepBudget) - BUDGET_RESERVE_STEPS);
+  }
+
+  return Math.max(1_000, cellCount * FALLBACK_MOVES_PER_CELL);
 }

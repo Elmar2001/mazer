@@ -4,12 +4,19 @@ import type { SolverPlugin } from "@/core/plugins/SolverPlugin";
 import type { AlgorithmStepMeta, SolverRunOptions } from "@/core/plugins/types";
 import {
   buildPath,
+  createDistanceHeuristic,
   getOpenNeighbors,
-  manhattan,
 } from "@/core/plugins/solvers/helpers";
+
+// Pseudocode lines (see solverPseudocode.ts).
+const LINE_DEFER = 3;
+const LINE_EXPAND = 4;
+const LINE_SWAP = 5;
+const LINE_FINISH = 6;
 
 interface FringeContext {
   grid: Grid;
+  heuristic: (index: number) => number;
   startIndex: number;
   goalIndex: number;
   now: number[];
@@ -43,8 +50,10 @@ export const fringeSearchSolver: SolverPlugin<SolverRunOptions, AlgorithmStepMet
     const listFlags = new Uint8Array(grid.cellCount);
     listFlags[options.startIndex] = 1;
 
+    const heuristic = createDistanceHeuristic(grid, options.goalIndex);
     const context: FringeContext = {
       grid,
+      heuristic,
       startIndex: options.startIndex,
       goalIndex: options.goalIndex,
       now: [options.startIndex],
@@ -52,7 +61,7 @@ export const fringeSearchSolver: SolverPlugin<SolverRunOptions, AlgorithmStepMet
       listFlags,
       gScore,
       parents,
-      threshold: manhattan(grid.width, options.startIndex, options.goalIndex),
+      threshold: heuristic(options.startIndex),
       nextThreshold: Number.POSITIVE_INFINITY,
       visitedFlags: new Uint8Array(grid.cellCount),
       visitedCount: 0,
@@ -93,7 +102,7 @@ function stepFringeSearch(context: FringeContext) {
       done: true,
       patches,
       meta: {
-        line: 5,
+        line: LINE_FINISH,
         visitedCount: context.visitedCount,
         frontierSize: 0,
         solved: context.solved,
@@ -102,6 +111,7 @@ function stepFringeSearch(context: FringeContext) {
     };
   }
 
+  let swapped = false;
   if (context.now.length === 0) {
     if (context.later.length === 0 || !Number.isFinite(context.nextThreshold)) {
       context.done = true;
@@ -110,7 +120,7 @@ function stepFringeSearch(context: FringeContext) {
         done: true,
         patches,
         meta: {
-          line: 5,
+          line: LINE_FINISH,
           visitedCount: context.visitedCount,
           frontierSize: 0,
           solved: false,
@@ -126,6 +136,7 @@ function stepFringeSearch(context: FringeContext) {
     for (const node of context.now) {
       context.listFlags[node] = 1;
     }
+    swapped = true;
   }
 
   const node = context.now.shift() as number;
@@ -135,11 +146,10 @@ function stepFringeSearch(context: FringeContext) {
 
   context.currentIndex = node;
 
-  const fScore =
-    (context.gScore[node] as number) +
-    manhattan(context.grid.width, node, context.goalIndex);
+  const fScore = (context.gScore[node] as number) + context.heuristic(node);
 
-  if (fScore > context.threshold) {
+  const deferred = fScore > context.threshold;
+  if (deferred) {
     context.later.push(node);
     context.listFlags[node] = 2;
 
@@ -201,16 +211,26 @@ function stepFringeSearch(context: FringeContext) {
     context.previousFrontierNodes.push(frontier);
   }
 
-  patches.push({
-    index: node,
-    overlaySet: OverlayFlag.Current,
-  });
+  if (!context.done) {
+    patches.push({
+      index: node,
+      overlaySet: OverlayFlag.Current,
+    });
+  } else {
+    context.currentIndex = -1;
+  }
 
   return {
     done: context.done,
     patches,
     meta: {
-      line: context.done ? 4 : 3,
+      line: context.done
+        ? LINE_FINISH
+        : swapped
+          ? LINE_SWAP
+          : deferred
+            ? LINE_DEFER
+            : LINE_EXPAND,
       visitedCount: context.visitedCount,
       frontierSize: context.now.length + context.later.length,
       solved: context.solved,

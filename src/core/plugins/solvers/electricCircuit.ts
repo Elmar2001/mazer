@@ -28,7 +28,15 @@ interface ElectricContext {
   path: number[];
   pathCursor: number;
   currentPathIndex: number;
+  usedFallback: boolean;
 }
+
+// Pseudocode lines (see solverPseudocode.ts).
+const LINE_INIT = 1;
+const LINE_RELAX = 2;
+const LINE_CONVERGED = 4;
+const LINE_EXTRACT = 5;
+const LINE_FALLBACK = 6;
 
 export const electricCircuitSolver: SolverPlugin<
   SolverRunOptions,
@@ -73,6 +81,7 @@ export const electricCircuitSolver: SolverPlugin<
       path: [],
       pathCursor: 0,
       currentPathIndex: -1,
+      usedFallback: false,
     };
 
     return {
@@ -92,12 +101,23 @@ function stepElectricCircuit(context: ElectricContext) {
     context.currentPathIndex = -1;
   }
 
+  // The exploration cursor moves every step; clear its ring before moving.
+  if (context.currentIndex !== -1) {
+    patches.push({
+      index: context.currentIndex,
+      overlayClear: OverlayFlag.Current,
+    });
+    context.currentIndex = -1;
+  }
+
+  const extractLine = context.usedFallback ? LINE_FALLBACK : LINE_EXTRACT;
+
   if (context.phase === "done") {
     return {
       done: true,
       patches,
       meta: {
-        line: 4,
+        line: extractLine,
         visitedCount: context.visitedCount,
         frontierSize: 0,
         solved: context.path.length > 0,
@@ -120,6 +140,7 @@ function stepElectricCircuit(context: ElectricContext) {
       }
     }
 
+    const isFirstStep = context.firstStep;
     if (context.firstStep) {
       patches.push({
         index: context.startIndex,
@@ -179,6 +200,7 @@ function stepElectricCircuit(context: ElectricContext) {
       context.path = extractCircuitPath(context);
       if (context.path.length === 0) {
         context.path = bfsFallbackPath(context);
+        context.usedFallback = context.path.length > 0;
       }
       context.phase = "extract";
       context.pathCursor = 0;
@@ -188,7 +210,11 @@ function stepElectricCircuit(context: ElectricContext) {
       done: false,
       patches,
       meta: {
-        line: 1,
+        line: isFirstStep
+          ? LINE_INIT
+          : context.mathConverged
+            ? LINE_CONVERGED
+            : LINE_RELAX,
         visitedCount: context.visitedCount,
         frontierSize: context.frontierSize,
       },
@@ -201,7 +227,7 @@ function stepElectricCircuit(context: ElectricContext) {
       done: true,
       patches,
       meta: {
-        line: 3,
+        line: extractLine,
         visitedCount: context.visitedCount,
         frontierSize: 0,
         solved: context.path.length > 0,
@@ -221,13 +247,15 @@ function stepElectricCircuit(context: ElectricContext) {
 
   if (context.pathCursor >= context.path.length) {
     context.phase = "done";
+    patches.push({ index, overlayClear: OverlayFlag.Current });
+    context.currentPathIndex = -1;
   }
 
   return {
     done: context.phase === "done",
     patches,
     meta: {
-      line: 3,
+      line: extractLine,
       visitedCount: context.visitedCount,
       frontierSize: 0,
       solved: context.path.length > 0,

@@ -35,6 +35,7 @@ interface PhysarumContext {
   pathCursor: number;
   currentPathIndex: number;
   phase: "flow" | "extract" | "done";
+  usedFallback: boolean;
   frontierSize: number;
   visitedCount: number;
   firstStep: boolean;
@@ -73,6 +74,7 @@ export const physarumSolver: SolverPlugin<SolverRunOptions, AlgorithmStepMeta> =
       ),
       maxIterations: 900,
       phase: "flow",
+      usedFallback: false,
       frontierSize: 1,
       visitedCount: 0,
       firstStep: true,
@@ -98,6 +100,13 @@ export const physarumSolver: SolverPlugin<SolverRunOptions, AlgorithmStepMeta> =
   },
 };
 
+// Pseudocode lines (see solverPseudocode.ts).
+const LINE_INIT = 1;
+const LINE_ADAPT = 3;
+const LINE_OVERLAYS = 4;
+const LINE_EXTRACT = 5;
+const LINE_FALLBACK = 6;
+
 function stepPhysarum(context: PhysarumContext) {
   const patches: CellPatch[] = [];
 
@@ -109,12 +118,24 @@ function stepPhysarum(context: PhysarumContext) {
     context.currentPathIndex = -1;
   }
 
+  // The exploration cursor may still be lit when the flow phase hands over
+  // to path extraction; always clear it before drawing anything new.
+  if (context.currentIndex !== -1) {
+    patches.push({
+      index: context.currentIndex,
+      overlayClear: OverlayFlag.Current,
+    });
+    context.currentIndex = -1;
+  }
+
+  const extractLine = context.usedFallback ? LINE_FALLBACK : LINE_EXTRACT;
+
   if (context.phase === "done") {
     return {
       done: true,
       patches,
       meta: {
-        line: 4,
+        line: extractLine,
         visitedCount: context.visitedCount,
         frontierSize: 0,
         solved: context.path.length > 0,
@@ -139,6 +160,7 @@ function stepPhysarum(context: PhysarumContext) {
       }
     }
 
+    const isFirstStep = context.firstStep;
     if (context.firstStep) {
       patches.push({
         index: context.startIndex,
@@ -207,6 +229,7 @@ function stepPhysarum(context: PhysarumContext) {
       context.path = extractConductivityPath(context);
       if (context.path.length === 0) {
         context.path = bfsFallbackPath(context);
+        context.usedFallback = context.path.length > 0;
       }
       context.pathCursor = 0;
       context.phase = "extract";
@@ -216,7 +239,11 @@ function stepPhysarum(context: PhysarumContext) {
       done: false,
       patches,
       meta: {
-        line: 1,
+        line: isFirstStep
+          ? LINE_INIT
+          : context.mathConverged
+            ? LINE_OVERLAYS
+            : LINE_ADAPT,
         visitedCount: context.visitedCount,
         frontierSize: context.frontierSize,
       },
@@ -229,7 +256,7 @@ function stepPhysarum(context: PhysarumContext) {
       done: true,
       patches,
       meta: {
-        line: 3,
+        line: extractLine,
         visitedCount: context.visitedCount,
         frontierSize: 0,
         solved: context.path.length > 0,
@@ -249,13 +276,15 @@ function stepPhysarum(context: PhysarumContext) {
 
   if (context.pathCursor >= context.path.length) {
     context.phase = "done";
+    patches.push({ index, overlayClear: OverlayFlag.Current });
+    context.currentPathIndex = -1;
   }
 
   return {
     done: context.phase === "done",
     patches,
     meta: {
-      line: 3,
+      line: extractLine,
       visitedCount: context.visitedCount,
       frontierSize: 0,
       solved: context.path.length > 0,
