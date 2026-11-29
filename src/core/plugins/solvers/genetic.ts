@@ -2,7 +2,11 @@ import { OverlayFlag, type Grid } from "@/core/grid";
 import type { CellPatch, StepResult } from "@/core/patches";
 import type { SolverPlugin } from "@/core/plugins/SolverPlugin";
 import type { AlgorithmStepMeta, SolverRunOptions } from "@/core/plugins/types";
-import { getOpenNeighbors, manhattan } from "@/core/plugins/solvers/helpers";
+import {
+  eraseLoops,
+  getOpenNeighbors,
+  manhattan,
+} from "@/core/plugins/solvers/helpers";
 import type { RandomSource } from "@/core/rng";
 
 const POPULATION_SIZE = 32;
@@ -248,7 +252,11 @@ function stepGenetic(
     context.generation >= context.maxGenerations;
 
   if (shouldTransitionToTrace) {
-    if (!context.bestSolved) {
+    if (context.bestSolved) {
+      // Chromosomes encode walks that may wander back and forth; the route
+      // they discovered is the walk with its loops erased.
+      context.bestPath = eraseLoops(context.bestPath);
+    } else {
       context.bestPath = shortestPath(
         context.grid,
         context.startIndex,

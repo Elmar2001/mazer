@@ -20,6 +20,8 @@ const EVAPORATION_RATE = 0.15;
 const INITIAL_PHEROMONE = 0.1;
 const ELITE_BONUS = 3.0;
 const STALE_LIMIT = 5;
+/** Stop training early when no ant has reached the goal for this many generations. */
+const NO_SUCCESS_GENERATION_LIMIT = 4;
 
 type Phase = "training" | "greedy";
 
@@ -284,7 +286,10 @@ function finalizeAnt(
   if (ctx.antIndex >= ctx.numAnts) {
     const converged = finishGeneration(ctx);
 
-    if (ctx.generation >= ctx.maxGenerations || converged) {
+    const hopeless =
+      ctx.bestPath.length === 0 && ctx.generation >= NO_SUCCESS_GENERATION_LIMIT;
+
+    if (ctx.generation >= ctx.maxGenerations || converged || hopeless) {
       if (ctx.bestPath.length === 0) {
         ctx.bestPath = shortestPath(ctx.grid, ctx.startIndex, ctx.goalIndex);
         if (ctx.bestPath.length > 0) {

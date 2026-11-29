@@ -1,32 +1,66 @@
 import { OverlayFlag, type Grid } from "@/core/grid";
-import type { CellPatch } from "@/core/patches";
+import type { CellPatch, StepResult } from "@/core/patches";
 import type { SolverPlugin } from "@/core/plugins/SolverPlugin";
 import type { AlgorithmStepMeta, SolverRunOptions } from "@/core/plugins/types";
 import { getOpenNeighbors } from "@/core/plugins/solvers/helpers";
+
+/**
+ * Iterative Deepening DFS: depth-limited DFS with a limit that grows by one
+ * until the goal is found.
+ *
+ * Implementation notes:
+ * - Explicit stack instead of recursion: a recursive search overflows the JS
+ *   call stack on long corridors (unicursal or spiral mazes on large grids).
+ * - The search runs in bounded batches of actions per step instead of one
+ *   whole iteration per step, so a single step never stalls the frame loop.
+ * - Per-iteration best-depth table: a cell reached again at an equal or
+ *   greater depth is pruned, which avoids the exponential blowup of plain
+ *   tree-search IDDFS on loopy mazes.
+ * - If an iteration cuts nothing off at the depth limit, or reaches no cell
+ *   the previous iteration did not, the whole reachable region has been
+ *   explored and no path exists (the original searched up to `cellCount`
+ *   iterations before giving up).
+ *
+ * Pseudocode lines: 1 init limit, 2 depth-limited DFS, 3 goal found,
+ * 4 raise limit, 5 no path.
+ */
+
+interface DlsFrame {
+  index: number;
+  depth: number;
+  neighbors: number[];
+  cursor: number;
+  entered: boolean;
+}
 
 interface IddfsContext {
   grid: Grid;
   startIndex: number;
   goalIndex: number;
+  actionsPerStep: number;
+  depthLimit: number;
+  iteration: number;
+  cutoff: boolean;
+  enteredCount: number;
+  previousEnteredCount: number;
   started: boolean;
-  finalized: boolean;
+  done: boolean;
   solved: boolean;
   pathLength: number;
-  depthLimit: number;
-  maxDepth: number;
-  globalSeen: Uint8Array;
+  stack: DlsFrame[];
+  inPath: Uint8Array;
+  bestDepth: Uint32Array;
+  bestDepthStamp: Uint32Array;
+  seen: Uint8Array;
   visitedCount: number;
-  frontierNodes: number[];
   currentIndex: number;
 }
 
-interface DepthLimitedResult {
-  found: boolean;
-  path: number[];
-  discovered: number[];
-  frontier: number[];
-  lastExplored: number;
-}
+const LINE_INIT = 1;
+const LINE_SEARCH = 2;
+const LINE_GOAL = 3;
+const LINE_DEEPEN = 4;
+const LINE_NO_PATH = 5;
 
 export const iterativeDeepeningDfsSolver: SolverPlugin<
   SolverRunOptions,
@@ -39,274 +73,220 @@ export const iterativeDeepeningDfsSolver: SolverPlugin<
       grid,
       startIndex: options.startIndex,
       goalIndex: options.goalIndex,
+      // One iteration re-walks every cell within the limit, so a step covers
+      // a sizeable slice of an iteration (about half a grid's worth).
+      actionsPerStep: Math.min(4_000, Math.max(64, Math.round(grid.cellCount / 2))),
+      depthLimit: 0,
+      iteration: 1,
+      cutoff: false,
+      enteredCount: 0,
+      previousEnteredCount: -1,
       started: false,
-      finalized: false,
+      done: false,
       solved: false,
       pathLength: 0,
-      depthLimit: 0,
-      maxDepth: grid.cellCount,
-      globalSeen: new Uint8Array(grid.cellCount),
+      stack: [],
+      inPath: new Uint8Array(grid.cellCount),
+      bestDepth: new Uint32Array(grid.cellCount),
+      bestDepthStamp: new Uint32Array(grid.cellCount),
+      seen: new Uint8Array(grid.cellCount),
       visitedCount: 0,
-      frontierNodes: [],
       currentIndex: -1,
     };
 
     return {
-      step: () => stepIterativeDeepeningDfs(context),
+      step: () => stepIddfs(context),
     };
   },
 };
 
-function stepIterativeDeepeningDfs(context: IddfsContext) {
+function stepIddfs(context: IddfsContext): StepResult<AlgorithmStepMeta> {
   const patches: CellPatch[] = [];
 
-  clearTransientMarkers(context, patches);
+  if (context.currentIndex !== -1) {
+    patches.push({ index: context.currentIndex, overlayClear: OverlayFlag.Current });
+    context.currentIndex = -1;
+  }
+
+  if (context.done) {
+    return finish(context, patches, context.solved ? LINE_GOAL : LINE_NO_PATH);
+  }
 
   if (!context.started) {
     context.started = true;
-    context.globalSeen[context.startIndex] = 1;
-    context.visitedCount = 1;
-    context.frontierNodes = [context.startIndex];
-    context.currentIndex = context.startIndex;
-
-    patches.push({
-      index: context.startIndex,
-      overlaySet: OverlayFlag.Visited | OverlayFlag.Frontier | OverlayFlag.Current,
-    });
-
-    if (context.startIndex === context.goalIndex) {
-      patches.push({
-        index: context.startIndex,
-        overlaySet: OverlayFlag.Path,
-        overlayClear: OverlayFlag.Frontier | OverlayFlag.Current,
-      });
-      context.frontierNodes = [];
-      context.currentIndex = -1;
-      context.finalized = true;
-      context.solved = true;
-      context.pathLength = 1;
-
-      return {
-        done: true,
-        patches,
-        meta: {
-          line: 1,
-          solved: true,
-          pathLength: 1,
-          visitedCount: context.visitedCount,
-          frontierSize: 0,
-        },
-      };
-    }
-
+    pushFrame(context, context.startIndex, 0, patches);
+    markCurrent(context, patches);
     return {
       done: false,
       patches,
       meta: {
-        line: 1,
+        line: LINE_INIT,
         visitedCount: context.visitedCount,
-        frontierSize: context.frontierNodes.length,
+        frontierSize: context.stack.length,
+        depthLimit: context.depthLimit,
       },
     };
   }
 
-  if (context.finalized) {
-    return {
-      done: true,
-      patches,
-      meta: {
-        line: 5,
-        solved: context.solved,
-        pathLength: context.pathLength,
-        visitedCount: context.visitedCount,
-        frontierSize: 0,
-      },
-    };
-  }
+  let line = LINE_SEARCH;
+  let actions = 0;
 
-  const result = depthLimitedSearch(
-    context.grid,
-    context.startIndex,
-    context.goalIndex,
-    context.depthLimit,
-  );
+  while (actions < context.actionsPerStep && !context.done) {
+    actions += 1;
 
-  for (const index of result.discovered) {
-    if (context.globalSeen[index] === 1) {
+    if (context.stack.length === 0) {
+      if (!context.cutoff || context.enteredCount === context.previousEnteredCount) {
+        context.done = true;
+        context.solved = false;
+        return finish(context, patches, LINE_NO_PATH);
+      }
+
+      context.depthLimit += 1;
+      context.iteration += 1;
+      context.cutoff = false;
+      context.previousEnteredCount = context.enteredCount;
+      context.enteredCount = 0;
+      pushFrame(context, context.startIndex, 0, patches);
+      line = LINE_DEEPEN;
+      break;
+    }
+
+    const frame = context.stack[context.stack.length - 1] as DlsFrame;
+
+    if (!frame.entered) {
+      const index = frame.index;
+      if (
+        context.bestDepthStamp[index] === context.iteration &&
+        (context.bestDepth[index] as number) <= frame.depth
+      ) {
+        popFrame(context, patches);
+        continue;
+      }
+
+      if (context.bestDepthStamp[index] !== context.iteration) {
+        context.enteredCount += 1;
+      }
+      context.bestDepthStamp[index] = context.iteration;
+      context.bestDepth[index] = frame.depth;
+      frame.entered = true;
+
+      if (context.seen[index] === 0) {
+        context.seen[index] = 1;
+        context.visitedCount += 1;
+        patches.push({ index, overlaySet: OverlayFlag.Visited });
+      }
+
+      if (index === context.goalIndex) {
+        const path = context.stack.map((entry) => entry.index);
+        for (const cell of path) {
+          patches.push({
+            index: cell,
+            overlaySet: OverlayFlag.Path,
+            overlayClear: OverlayFlag.Frontier,
+          });
+        }
+        context.stack = [];
+        context.done = true;
+        context.solved = true;
+        context.pathLength = path.length;
+        return finish(context, patches, LINE_GOAL);
+      }
+
+      if (frame.depth >= context.depthLimit) {
+        if (frame.neighbors.some((neighbor) => context.inPath[neighbor] === 0)) {
+          context.cutoff = true;
+        }
+        popFrame(context, patches);
+      }
+
       continue;
     }
 
-    context.globalSeen[index] = 1;
-    context.visitedCount += 1;
-    patches.push({
-      index,
-      overlaySet: OverlayFlag.Visited,
-    });
-  }
+    let pushed = false;
+    while (frame.cursor < frame.neighbors.length) {
+      const next = frame.neighbors[frame.cursor] as number;
+      frame.cursor += 1;
 
-  if (result.found) {
-    for (const index of result.path) {
-      patches.push({
-        index,
-        overlaySet: OverlayFlag.Path,
-      });
+      if (context.inPath[next] === 1) {
+        continue;
+      }
+
+      pushFrame(context, next, frame.depth + 1, patches);
+      pushed = true;
+      break;
     }
 
-    context.finalized = true;
-    context.solved = true;
-    context.pathLength = result.path.length;
-
-    return {
-      done: true,
-      patches,
-      meta: {
-        line: 3,
-        solved: true,
-        pathLength: result.path.length,
-        visitedCount: context.visitedCount,
-        frontierSize: 0,
-      },
-    };
+    if (!pushed) {
+      popFrame(context, patches);
+    }
   }
 
-  context.depthLimit += 1;
-  if (context.depthLimit > context.maxDepth) {
-    context.finalized = true;
-    context.solved = false;
-    context.pathLength = 0;
-    return {
-      done: true,
-      patches,
-      meta: {
-        line: 5,
-        solved: false,
-        visitedCount: context.visitedCount,
-        frontierSize: 0,
-      },
-    };
-  }
-
-  context.frontierNodes = result.frontier;
-  for (const index of context.frontierNodes) {
-    patches.push({
-      index,
-      overlaySet: OverlayFlag.Frontier,
-    });
-  }
-
-  context.currentIndex = result.lastExplored;
-  patches.push({
-    index: context.currentIndex,
-    overlaySet: OverlayFlag.Current,
-  });
+  markCurrent(context, patches);
 
   return {
     done: false,
     patches,
     meta: {
-      line: 4,
+      line,
       visitedCount: context.visitedCount,
-      frontierSize: context.frontierNodes.length,
+      frontierSize: context.stack.length,
+      depthLimit: context.depthLimit,
     },
   };
 }
 
-function clearTransientMarkers(
+function finish(
   context: IddfsContext,
   patches: CellPatch[],
-): void {
-  const markers = new Set<number>();
-
-  if (context.currentIndex !== -1) {
-    markers.add(context.currentIndex);
-  }
-
-  for (const index of context.frontierNodes) {
-    markers.add(index);
-  }
-
-  for (const index of markers) {
-    patches.push({
-      index,
-      overlayClear: OverlayFlag.Current | OverlayFlag.Frontier,
-    });
-  }
-
-  context.currentIndex = -1;
-  context.frontierNodes = [];
+  line: number,
+): StepResult<AlgorithmStepMeta> {
+  return {
+    done: true,
+    patches,
+    meta: {
+      line,
+      visitedCount: context.visitedCount,
+      frontierSize: 0,
+      solved: context.solved,
+      pathLength: context.pathLength,
+      depthLimit: context.depthLimit,
+    },
+  };
 }
 
-function depthLimitedSearch(
-  grid: Grid,
-  start: number,
-  goal: number,
-  depthLimit: number,
-): DepthLimitedResult {
-  const path = [start];
-  const inPath = new Uint8Array(grid.cellCount);
-  const discoveredFlags = new Uint8Array(grid.cellCount);
-  const frontierFlags = new Uint8Array(grid.cellCount);
-  const discovered: number[] = [];
-  const frontier: number[] = [];
-  let lastExplored = start;
+function pushFrame(
+  context: IddfsContext,
+  index: number,
+  depth: number,
+  patches: CellPatch[],
+): void {
+  context.inPath[index] = 1;
+  context.stack.push({
+    index,
+    depth,
+    neighbors: getOpenNeighbors(context.grid, index),
+    cursor: 0,
+    entered: false,
+  });
+  patches.push({ index, overlaySet: OverlayFlag.Frontier });
+}
 
-  // Track the shallowest depth at which each node was visited.
-  // Nodes already visited at depth <= current are skipped to avoid
-  // exponential path explosion in loopy mazes.
-  const bestDepth = new Uint16Array(grid.cellCount);
-  bestDepth.fill(0xFFFF);
+function popFrame(context: IddfsContext, patches: CellPatch[]): void {
+  const frame = context.stack.pop();
+  if (!frame) {
+    return;
+  }
 
-  const dfs = (node: number, depth: number): boolean => {
-    inPath[node] = 1;
-    bestDepth[node] = depth;
-    lastExplored = node;
+  context.inPath[frame.index] = 0;
+  patches.push({ index: frame.index, overlayClear: OverlayFlag.Frontier });
+}
 
-    if (discoveredFlags[node] === 0) {
-      discoveredFlags[node] = 1;
-      discovered.push(node);
-    }
+function markCurrent(context: IddfsContext, patches: CellPatch[]): void {
+  const top = context.stack[context.stack.length - 1];
+  if (!top) {
+    return;
+  }
 
-    if (node === goal) {
-      return true;
-    }
-
-    if (depth >= depthLimit) {
-      if (frontierFlags[node] === 0) {
-        frontierFlags[node] = 1;
-        frontier.push(node);
-      }
-
-      inPath[node] = 0;
-      return false;
-    }
-
-    for (const neighbor of getOpenNeighbors(grid, node)) {
-      if (inPath[neighbor] === 1) {
-        continue;
-      }
-
-      if (bestDepth[neighbor] <= depth + 1) {
-        continue;
-      }
-
-      path.push(neighbor);
-      if (dfs(neighbor, depth + 1)) {
-        return true;
-      }
-      path.pop();
-    }
-
-    inPath[node] = 0;
-    return false;
-  };
-
-  const found = dfs(start, 0);
-
-  return {
-    found,
-    path: found ? [...path] : [],
-    discovered,
-    frontier,
-    lastExplored,
-  };
+  context.currentIndex = top.index;
+  patches.push({ index: top.index, overlaySet: OverlayFlag.Current });
 }

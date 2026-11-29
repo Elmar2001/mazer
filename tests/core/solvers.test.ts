@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
 
+import { computeStepBudget } from "@/config/limits";
 import {
   applyCellPatch,
   clearOverlays,
   connectedNeighbors,
   createGrid,
   OverlayFlag,
+  traversableNeighbors,
   WallFlag,
 } from "@/core/grid";
 import { dfsBacktrackerGenerator } from "@/core/plugins/generators/dfsBacktracker";
@@ -920,4 +922,182 @@ describe("solver plugins", () => {
       expect((grid.overlays[grid.cellCount - 1] & OverlayFlag.Path) !== 0).toBe(true);
     },
   );
+});
+
+function shortestTraversableLength(grid: ReturnType<typeof createGrid>): number {
+  const goal = grid.cellCount - 1;
+  const dist = new Int32Array(grid.cellCount).fill(-1);
+  const queue = [0];
+  dist[0] = 0;
+
+  for (let head = 0; head < queue.length; head += 1) {
+    const current = queue[head] as number;
+    for (const neighbor of traversableNeighbors(grid, current)) {
+      if (dist[neighbor] === -1) {
+        dist[neighbor] = (dist[current] as number) + 1;
+        queue.push(neighbor);
+      }
+    }
+  }
+
+  return dist[goal] === -1 ? 0 : (dist[goal] as number) + 1;
+}
+
+function findSolver(id: string) {
+  const solver = solverPlugins.find((plugin) => plugin.id === id);
+  if (!solver) {
+    throw new Error(`Solver plugin not found: ${id}`);
+  }
+  return solver;
+}
+
+describe("solver correctness regressions", () => {
+  // Weave mazes where the old Manhattan heuristic (inadmissible across
+  // tunnel moves) made A* return a path one or two moves too long.
+  const WEAVE_CASES = [
+    [20, 14, "weave-5"],
+    [20, 14, "weave-7"],
+    [24, 16, "weave-10"],
+    [30, 20, "weave-27"],
+  ] as const;
+
+  const OPTIMAL_SOLVERS = [
+    "bfs",
+    "dijkstra",
+    "astar",
+    "astar-euclidean",
+    "ida-star",
+    "fringe-search",
+    "iterative-deepening-dfs",
+    "bidirectional-bfs",
+    "bellman-ford",
+    "lee-wavefront",
+    "bmssp",
+  ] as const;
+
+  it.each(OPTIMAL_SOLVERS)("%s returns a shortest path on weave mazes", (solverId) => {
+    const solver = findSolver(solverId);
+
+    for (const [width, height, seed] of WEAVE_CASES) {
+      const grid = buildMazeWithGenerator("weave-growing-tree", width, height, seed);
+      const optimal = shortestTraversableLength(grid);
+      const result = runSolver(solver, grid);
+
+      expect(result.done).toBe(true);
+      expect(result.lastMeta?.solved).toBe(true);
+      expect(result.lastMeta?.pathLength).toBe(optimal);
+    }
+  });
+
+  it.each(solverPlugins.map((plugin) => plugin.id))(
+    "%s terminates on its own when the goal is unreachable",
+    (solverId) => {
+      const solver = findSolver(solverId);
+      const grid = buildMaze();
+      const goal = grid.cellCount - 1;
+      // Seal the goal cell off completely (both sides of each wall).
+      applyCellPatch(grid, { index: goal, wallSet: 15 });
+      applyCellPatch(grid, { index: goal - 1, wallSet: WallFlag.East });
+      applyCellPatch(grid, { index: goal - grid.width, wallSet: WallFlag.South });
+      clearOverlays(grid);
+
+      // Must finish before the engine watchdog would have to stop it.
+      const budget = computeStepBudget(grid.width, grid.height);
+      const stepper = solver.create({
+        grid,
+        rng: createSeededRandom("solver-seed"),
+        options: { startIndex: 0, goalIndex: goal, stepBudget: budget },
+      });
+
+      let done = false;
+      let lastMeta: AlgorithmStepMeta | undefined;
+      for (let i = 0; i < budget; i += 1) {
+        const result = stepper.step();
+        for (const patch of result.patches) {
+          applyCellPatch(grid, patch);
+        }
+        lastMeta = result.meta;
+        if (result.done) {
+          done = true;
+          break;
+        }
+      }
+
+      expect(done).toBe(true);
+      expect(lastMeta?.solved).not.toBe(true);
+      expect(countOverlayCells(grid, OverlayFlag.Path)).toBe(0);
+    },
+  );
+
+  it.each(
+    solverPlugins
+      .filter(
+        (plugin) =>
+          plugin.id !== "shortest-paths-finder" &&
+          plugin.solverCompatibility?.topologies.includes("loopy-planar"),
+      )
+      .map((plugin) => plugin.id),
+  )("%s paints exactly the walkable path it reports on a loopy maze", (solverId) => {
+    const solver = findSolver(solverId);
+    const grid = buildMazeWithGenerator("braid", 24, 16, "path-shape");
+    const result = runSolver(solver, grid);
+
+    expect(result.done).toBe(true);
+    expect(result.lastMeta?.solved).toBe(true);
+
+    const pathCells = countOverlayCells(grid, OverlayFlag.Path);
+    expect(pathCells).toBe(result.lastMeta?.pathLength);
+
+    // The painted cells must contain a walkable chain from start to goal.
+    const onPath = new Uint8Array(grid.cellCount);
+    for (let i = 0; i < grid.cellCount; i += 1) {
+      onPath[i] = (grid.overlays[i] & OverlayFlag.Path) !== 0 ? 1 : 0;
+    }
+    const reached = new Uint8Array(grid.cellCount);
+    const queue = [0];
+    reached[0] = 1;
+    for (let head = 0; head < queue.length; head += 1) {
+      for (const neighbor of traversableNeighbors(grid, queue[head] as number)) {
+        if (onPath[neighbor] === 1 && reached[neighbor] === 0) {
+          reached[neighbor] = 1;
+          queue.push(neighbor);
+        }
+      }
+    }
+    expect(reached[grid.cellCount - 1]).toBe(1);
+  });
+
+  it.each(solverPlugins.map((plugin) => plugin.id))(
+    "%s leaves no 'current' ring behind when it finishes",
+    (solverId) => {
+      const grid = buildMaze();
+      runSolver(findSolver(solverId), grid);
+      expect(countOverlayCells(grid, OverlayFlag.Current)).toBe(0);
+    },
+  );
+
+  it("random mouse solves a 40x25 perfect maze well within the step budget", () => {
+    const solver = findSolver("random-mouse");
+    const budget = computeStepBudget(40, 25);
+
+    for (const seed of ["mouse-1", "mouse-2", "mouse-3"]) {
+      const grid = buildMazeWithGenerator("dfs-backtracker", 40, 25, seed);
+      const stepper = solver.create({
+        grid,
+        rng: createSeededRandom(seed),
+        options: { startIndex: 0, goalIndex: grid.cellCount - 1, stepBudget: budget },
+      });
+
+      let solved = false;
+      for (let i = 0; i < budget; i += 1) {
+        const result = stepper.step();
+        if (result.done) {
+          solved = result.meta?.solved === true;
+          break;
+        }
+      }
+
+      expect(solved).toBe(true);
+    }
+  });
 });

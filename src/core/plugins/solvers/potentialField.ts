@@ -11,7 +11,6 @@ interface PotentialFieldContext {
   startIndex: number;
   goalIndex: number;
   currentIndex: number;
-  previousCurrent: number;
   parents: Int32Array;
   visitCounts: Uint16Array;
   seen: Uint8Array;
@@ -48,7 +47,6 @@ export const potentialFieldSolver: SolverPlugin<
       startIndex: options.startIndex,
       goalIndex: options.goalIndex,
       currentIndex: options.startIndex,
-      previousCurrent: -1,
       parents,
       visitCounts,
       seen,
@@ -68,22 +66,20 @@ export const potentialFieldSolver: SolverPlugin<
   },
 };
 
+// Pseudocode lines (see solverPseudocode.ts).
+const LINE_MOVE = 2;
+const LINE_ESCAPE = 4;
+const LINE_FINISH = 6;
+
 function stepPotentialField(context: PotentialFieldContext) {
   const patches: CellPatch[] = [];
-
-  if (context.previousCurrent !== -1) {
-    patches.push({
-      index: context.previousCurrent,
-      overlayClear: OverlayFlag.Current | OverlayFlag.Frontier,
-    });
-  }
 
   if (context.done) {
     return {
       done: true,
       patches,
       meta: {
-        line: 4,
+        line: LINE_FINISH,
         visitedCount: context.visitedCount,
         frontierSize: 0,
         solved: context.solved,
@@ -98,7 +94,7 @@ function stepPotentialField(context: PotentialFieldContext) {
       done: true,
       patches,
       meta: {
-        line: 4,
+        line: LINE_FINISH,
         visitedCount: context.visitedCount,
         frontierSize: 0,
         solved: true,
@@ -108,6 +104,7 @@ function stepPotentialField(context: PotentialFieldContext) {
   }
 
   if (context.stepCount >= context.maxSteps) {
+    clearCursor(context, patches);
     const fallbackPath = bfsShortestPath(context);
     if (fallbackPath.length > 0) {
       for (const index of fallbackPath) {
@@ -127,7 +124,7 @@ function stepPotentialField(context: PotentialFieldContext) {
       done: true,
       patches,
       meta: {
-        line: 4,
+        line: LINE_FINISH,
         visitedCount: context.visitedCount,
         frontierSize: 0,
         solved: context.solved,
@@ -138,13 +135,14 @@ function stepPotentialField(context: PotentialFieldContext) {
 
   const neighbors = getOpenNeighbors(context.grid, context.currentIndex);
   if (neighbors.length === 0) {
+    clearCursor(context, patches);
     context.done = true;
     context.solved = false;
     return {
       done: true,
       patches,
       meta: {
-        line: 4,
+        line: LINE_FINISH,
         visitedCount: context.visitedCount,
         frontierSize: 0,
         solved: false,
@@ -177,7 +175,12 @@ function stepPotentialField(context: PotentialFieldContext) {
     context.parents[next] = context.currentIndex;
   }
 
-  context.previousCurrent = context.currentIndex;
+  // Clear the ring on the cell being left right away (it used to linger for
+  // a step, so two rings were lit and one leaked when the goal was reached).
+  patches.push({
+    index: context.currentIndex,
+    overlayClear: OverlayFlag.Current | OverlayFlag.Frontier,
+  });
   context.currentIndex = next;
   context.stepCount += 1;
 
@@ -203,7 +206,7 @@ function stepPotentialField(context: PotentialFieldContext) {
     done: context.done,
     patches,
     meta: {
-      line: 2,
+      line: context.done ? LINE_FINISH : escapeMode ? LINE_ESCAPE : LINE_MOVE,
       visitedCount: context.visitedCount,
       frontierSize: 1,
       solved: context.solved,
@@ -242,10 +245,18 @@ function scoreNeighbor(context: PotentialFieldContext, neighbor: number): number
   return attraction + repulsion + revisitPenalty + noise;
 }
 
+function clearCursor(context: PotentialFieldContext, patches: CellPatch[]): void {
+  patches.push({
+    index: context.currentIndex,
+    overlayClear: OverlayFlag.Current | OverlayFlag.Frontier,
+  });
+}
+
 function finalizeSolved(
   context: PotentialFieldContext,
   patches: CellPatch[],
 ): void {
+  clearCursor(context, patches);
   const path = buildPath(context.startIndex, context.goalIndex, context.parents);
   for (const index of path) {
     patches.push({
