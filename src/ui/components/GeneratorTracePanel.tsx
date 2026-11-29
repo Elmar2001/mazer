@@ -50,7 +50,7 @@ export function GeneratorTracePanel() {
           <span className="traceEyebrow">{eyebrow}</span>
           <h3>{title}</h3>
         </div>
-        <button type="button" className="hudCloseBtn" onClick={toggleTraceHud} title="Close (T)">
+        <button type="button" className="hudCloseBtn" onClick={toggleTraceHud} title="Close (T)" aria-label="Close trace">
           &#x2715;
         </button>
       </div>
@@ -128,7 +128,7 @@ function TraceCodeList({
   return (
     <section className={label ? "traceCodeSection" : undefined}>
       {label && <h4 className="traceCodeTitle">{label}: {displayTitle ?? doc.title}</h4>}
-      <ol className="traceCodeList">
+      <ol className="traceCodeList" aria-label={`${label ? `${label}: ` : ""}${displayTitle ?? doc.title} pseudocode`}>
         {doc.lines.map((line, index) => {
           const lineNumber = index + 1;
           const isActive = typeof activeLine === "number" && lineNumber === activeLine;
@@ -138,6 +138,7 @@ function TraceCodeList({
               ref={isActive ? activeLineRef : undefined}
               className={isActive ? "traceLine traceLineActive" : "traceLine"}
               data-active={isActive}
+              aria-current={isActive ? "step" : undefined}
             >
               <span className="traceLineNo">{lineNumber.toString().padStart(2, "0")}</span>
               <code>{line}</code>
