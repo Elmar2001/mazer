@@ -1,4 +1,4 @@
-import { CrossingKind, OverlayFlag, WallFlag, type Grid } from "@/core/grid";
+import { CrossingKind, OverlayFlag, type Grid } from "@/core/grid";
 import type { CellPatch } from "@/core/patches";
 import {
   CANVAS_MAX_BACKING_DIMENSION,
@@ -7,6 +7,12 @@ import {
   RENDERING_SHADOW_SPEED_THRESHOLD,
 } from "@/config/limits";
 import { DEFAULT_COLOR_THEME, type ColorTheme } from "@/render/colorPresets";
+import {
+  allWallRects,
+  cellWallRects,
+  computeWallWidth,
+  type WallRect,
+} from "@/render/wallGeometry";
 import {
   classifyPatchEffects,
   pruneTransientEffects,
@@ -53,7 +59,10 @@ export class CanvasRenderer {
 
   private expandedDirtyIndices: number[] = [];
 
-  private isHighPerformance = true;
+  private wallRectScratch: WallRect[] = [];
+
+  /** Glows, shadows and blur; disabled at high speeds and tiny cells. */
+  private richEffects = true;
 
   private transientEffects: RenderTransientEffect[] = [];
 
@@ -144,8 +153,10 @@ export class CanvasRenderer {
 
     this.dpr = this.computeSafeDpr(widthPx, heightPx);
 
-    this.canvas.style.width = `${widthPx}px`;
-    this.canvas.style.height = `${heightPx}px`;
+    // The surrounding frame owns the displayed size (it may scale the maze
+    // to fit the viewport); the backing store keeps full resolution.
+    this.canvas.style.width = "100%";
+    this.canvas.style.height = "100%";
     this.canvas.width = Math.max(1, Math.floor(widthPx * this.dpr));
     this.canvas.height = Math.max(1, Math.floor(heightPx * this.dpr));
 
@@ -162,7 +173,7 @@ export class CanvasRenderer {
   }
 
   renderAll(): void {
-    this.isHighPerformance = true;
+    this.richEffects = true;
     const widthPx = this.grid.width * this.settings.cellSize;
     const heightPx = this.grid.height * this.settings.cellSize;
     const size = this.settings.cellSize;
@@ -195,7 +206,14 @@ export class CanvasRenderer {
     this.ctx.fill();
 
     for (let index = 0; index < this.grid.cellCount; index += 1) {
-      this.drawCell(index, true); // skipBaseFill=true
+      this.paintCellBody(index, true);
+    }
+
+    this.wallRectScratch.length = 0;
+    this.fillWalls(allWallRects(this.grid, size, this.wallWidth(), this.wallRectScratch));
+
+    for (const index of this.endpointIndices()) {
+      this.drawEndpoint(index);
     }
   }
 
@@ -209,14 +227,19 @@ export class CanvasRenderer {
       return;
     }
 
-    this.isHighPerformance =
+    const richEffects =
       speed < RENDERING_SHADOW_SPEED_THRESHOLD &&
       this.settings.cellSize >= RENDERING_SHADOW_CELL_SIZE_THRESHOLD;
 
     this.expandDirty(dirtyCells);
-    for (const index of this.expandedDirtyIndices) {
-      this.drawCell(index);
+    if (this.expandedDirtyIndices.length >= this.grid.cellCount * FULL_REPAINT_RATIO) {
+      // Batched full repaint is cheaper than redrawing most cells one by one.
+      this.renderAll();
+    } else {
+      this.richEffects = richEffects;
+      this.redrawExpandedCells();
     }
+    this.richEffects = richEffects;
 
     const now = nowMs();
     const mode = resolveRenderMotionMode({
@@ -263,7 +286,11 @@ export class CanvasRenderer {
     this.ensureEffectLoop();
   }
 
-  private drawCell(index: number, skipBaseFill = false): void {
+  /**
+   * Paints everything of a cell except walls and endpoint markers: base
+   * fill, inset, solver overlays, weave crossing and "current" rings.
+   */
+  private paintCellBody(index: number, skipBaseFill = false): void {
     const x = (index % this.grid.width) * this.settings.cellSize;
     const y = Math.floor(index / this.grid.width) * this.settings.cellSize;
     const size = this.settings.cellSize;
@@ -312,7 +339,7 @@ export class CanvasRenderer {
 
     // Path overlays — full cell fill with glow for connected trail
     if (this.settings.showPath && (overlays & OverlayFlag.Path) !== 0) {
-      if (size >= 12 && this.isHighPerformance) {
+      if (size >= 12 && this.richEffects) {
         this.ctx.shadowColor = this.colors.pathA;
         this.ctx.shadowBlur = size * 0.3;
       }
@@ -323,12 +350,18 @@ export class CanvasRenderer {
     }
 
     if (this.settings.showPath && (overlays & OverlayFlag.PathB) !== 0) {
-      if (size >= 12 && this.isHighPerformance) {
+      if (size >= 12 && this.richEffects) {
         this.ctx.shadowColor = this.colors.pathB;
         this.ctx.shadowBlur = size * 0.25;
       }
       this.ctx.fillStyle = this.colors.pathB;
-      this.ctx.fillRect(x + 1, y + 1, size - 2, size - 2);
+      if (this.settings.showPath && (overlays & OverlayFlag.Path) !== 0) {
+        // Both solvers share this cell: nest B inside A so both stay visible.
+        const inset = Math.max(1, Math.round(size * 0.26));
+        this.ctx.fillRect(x + inset, y + inset, size - inset * 2, size - inset * 2);
+      } else {
+        this.ctx.fillRect(x + 1, y + 1, size - 2, size - 2);
+      }
       this.ctx.shadowBlur = 0;
       this.ctx.shadowColor = "transparent";
     }
@@ -345,9 +378,62 @@ export class CanvasRenderer {
     if ((overlays & OverlayFlag.CurrentB) !== 0) {
       this.drawCurrentRing(x, y, size, this.colors.currentRingB, 0.28);
     }
+  }
 
-    this.drawWalls(index, x, y, size);
-    this.drawEndpoints(index, x, y, size);
+  /**
+   * Repaints the expanded dirty set: bodies first, then all walls of those
+   * cells in one batched path, then endpoint markers on top.
+   */
+  private redrawExpandedCells(): void {
+    const size = this.settings.cellSize;
+    const wallWidth = this.wallWidth();
+    const indices = this.expandedDirtyIndices;
+
+    for (const index of indices) {
+      this.paintCellBody(index);
+    }
+
+    this.wallRectScratch.length = 0;
+    for (const index of indices) {
+      cellWallRects(this.grid, index, size, wallWidth, this.wallRectScratch);
+    }
+    this.fillWalls(this.wallRectScratch);
+
+    for (const index of this.endpointIndices()) {
+      if (this.dirtyMask?.[index] === 1) {
+        this.drawEndpoint(index);
+      }
+    }
+  }
+
+  private wallWidth(): number {
+    return computeWallWidth(this.settings.cellSize, this.settings.wallThickness ?? 0.1);
+  }
+
+  /** Fills wall strips/posts (and their drop shadow) as single batched paths. */
+  private fillWalls(rects: readonly WallRect[]): void {
+    if (rects.length === 0) {
+      return;
+    }
+
+    this.resetPaintState();
+
+    if (this.settings.showWallShadow !== false && this.richEffects) {
+      const spread = 0.6;
+      this.ctx.fillStyle = this.colors.wallShadow;
+      this.ctx.beginPath();
+      for (const rect of rects) {
+        this.ctx.rect(rect.x - spread, rect.y - spread, rect.w + spread * 2, rect.h + spread * 2);
+      }
+      this.ctx.fill();
+    }
+
+    this.ctx.fillStyle = this.colors.wall;
+    this.ctx.beginPath();
+    for (const rect of rects) {
+      this.ctx.rect(rect.x, rect.y, rect.w, rect.h);
+    }
+    this.ctx.fill();
   }
 
   private resetPaintState(): void {
@@ -371,7 +457,7 @@ export class CanvasRenderer {
     const radius = size * radiusFraction;
     const lineW = Math.max(1.2, size * 0.07);
 
-    if (size >= 12 && this.isHighPerformance) {
+    if (size >= 12 && this.richEffects) {
       this.ctx.shadowColor = color;
       this.ctx.shadowBlur = size * 0.3;
     }
@@ -413,109 +499,63 @@ export class CanvasRenderer {
     this.ctx.globalAlpha = 1;
   }
 
-  private drawWalls(index: number, x: number, y: number, size: number): void {
-    const walls = this.grid.walls[index] as number;
-    if (walls === 0) {
+  private endpointGeometry(index: number): { cx: number; cy: number; radius: number } {
+    const size = this.settings.cellSize;
+    const x = (index % this.grid.width) * size;
+    const y = Math.floor(index / this.grid.width) * size;
+    const interior = Math.max(2, size - this.wallWidth());
+
+    return {
+      cx: x + size / 2,
+      cy: y + size / 2,
+      radius: Math.max(1.5, interior * 0.3),
+    };
+  }
+
+  private drawEndpoint(index: number): void {
+    const isStart = index === 0;
+    const isGoal = index === this.grid.cellCount - 1;
+    if (!isStart && !isGoal) {
       return;
     }
 
-    const thickness = this.settings.wallThickness ?? 0.1;
-    const wallWidth = Math.max(1, Math.round(size * thickness));
-    const hw = wallWidth / 2;
+    const size = this.settings.cellSize;
+    const { cx, cy, radius } = this.endpointGeometry(index);
+    const color = isStart ? this.colors.start : this.colors.goal;
 
-    // Draw walls as filled rectangles instead of stroked lines.
-    // This eliminates gaps at corners where perpendicular walls meet,
-    // since each wall rect extends fully into the corner pixel.
+    this.resetPaintState();
 
-    if (this.settings.showWallShadow !== false && this.isHighPerformance) {
-      const so = 0.6; // shadow offset
-      this.ctx.fillStyle = this.colors.wallShadow;
-      if ((walls & WallFlag.North) !== 0) {
-        this.ctx.fillRect(x - so, y - hw - so, size + so * 2, wallWidth + so * 2);
-      }
-      if ((walls & WallFlag.South) !== 0) {
-        this.ctx.fillRect(x - so, y + size - hw - so, size + so * 2, wallWidth + so * 2);
-      }
-      if ((walls & WallFlag.West) !== 0) {
-        this.ctx.fillRect(x - hw - so, y - so, wallWidth + so * 2, size + so * 2);
-      }
-      if ((walls & WallFlag.East) !== 0) {
-        this.ctx.fillRect(x + size - hw - so, y - so, wallWidth + so * 2, size + so * 2);
-      }
+    if (size >= 12 && this.richEffects) {
+      this.ctx.shadowColor = color;
+      this.ctx.shadowBlur = size * 0.5;
     }
 
-    this.ctx.fillStyle = this.colors.wall;
-    if ((walls & WallFlag.North) !== 0) {
-      this.ctx.fillRect(x, y - hw, size, wallWidth);
-    }
-    if ((walls & WallFlag.South) !== 0) {
-      this.ctx.fillRect(x, y + size - hw, size, wallWidth);
-    }
-    if ((walls & WallFlag.West) !== 0) {
-      this.ctx.fillRect(x - hw, y, wallWidth, size);
-    }
-    if ((walls & WallFlag.East) !== 0) {
-      this.ctx.fillRect(x + size - hw, y, wallWidth, size);
-    }
-  }
+    this.ctx.beginPath();
+    this.ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+    this.ctx.fillStyle = color;
+    this.ctx.fill();
+    this.ctx.strokeStyle = this.colors.endpointStroke;
+    this.ctx.lineWidth = Math.max(0.8, size * 0.04);
+    this.ctx.stroke();
+    this.ctx.shadowBlur = 0;
+    this.ctx.shadowColor = "transparent";
 
-  private drawEndpoints(index: number, x: number, y: number, size: number): void {
-    const radius = Math.max(2, Math.floor(size * 0.2));
-
-    if (index === 0) {
-      const cx = x + 2 + radius;
-      const cy = y + 2 + radius;
-
-      // Glow
-      if (size >= 12 && this.isHighPerformance) {
-        this.ctx.shadowColor = this.colors.start;
-        this.ctx.shadowBlur = size * 0.5;
-      }
-
-      // Outer circle
+    if (isStart) {
+      // Inner dot marks the entrance.
       this.ctx.beginPath();
-      this.ctx.arc(cx, cy, radius, 0, Math.PI * 2);
-      this.ctx.fillStyle = this.colors.start;
-      this.ctx.fill();
-      this.ctx.strokeStyle = this.colors.endpointStroke;
-      this.ctx.lineWidth = Math.max(0.8, size * 0.04);
-      this.ctx.stroke();
-      this.ctx.shadowBlur = 0;
-
-      // Inner dot
-      this.ctx.beginPath();
-      this.ctx.arc(cx, cy, Math.max(1, radius * 0.35), 0, Math.PI * 2);
+      this.ctx.arc(cx, cy, Math.max(0.75, radius * 0.35), 0, Math.PI * 2);
       this.ctx.fillStyle = "rgba(10, 20, 34, 0.9)";
       this.ctx.fill();
     }
 
-    if (index === this.grid.cellCount - 1) {
-      const cx = x + size - 2 - radius;
-      const cy = y + size - 2 - radius;
-
-      // Glow
-      if (size >= 12 && this.isHighPerformance) {
-        this.ctx.shadowColor = this.colors.goal;
-        this.ctx.shadowBlur = size * 0.5;
-      }
-
-      // Outer circle
+    if (isGoal) {
+      // Cross mark marks the exit.
+      const arm = Math.max(1, radius * 0.5);
       this.ctx.beginPath();
-      this.ctx.arc(cx, cy, radius, 0, Math.PI * 2);
-      this.ctx.fillStyle = this.colors.goal;
-      this.ctx.fill();
-      this.ctx.strokeStyle = this.colors.endpointStroke;
-      this.ctx.lineWidth = Math.max(0.8, size * 0.04);
-      this.ctx.stroke();
-      this.ctx.shadowBlur = 0;
-
-      // Cross mark
-      const armLen = Math.max(1, radius * 0.5);
-      this.ctx.beginPath();
-      this.ctx.moveTo(cx - armLen, cy - armLen);
-      this.ctx.lineTo(cx + armLen, cy + armLen);
-      this.ctx.moveTo(cx + armLen, cy - armLen);
-      this.ctx.lineTo(cx - armLen, cy + armLen);
+      this.ctx.moveTo(cx - arm, cy - arm);
+      this.ctx.lineTo(cx + arm, cy + arm);
+      this.ctx.moveTo(cx + arm, cy - arm);
+      this.ctx.lineTo(cx - arm, cy + arm);
       this.ctx.strokeStyle = this.colors.endpointStroke;
       this.ctx.lineWidth = Math.max(0.8, size * 0.05);
       this.ctx.lineCap = "round";
@@ -611,10 +651,7 @@ export class CanvasRenderer {
 
     if (dirty.length > 0) {
       this.expandDirty(dirty);
-
-      for (const index of this.expandedDirtyIndices) {
-        this.drawCell(index);
-      }
+      this.redrawExpandedCells();
     }
 
     if (this.transientEffects.length === 0 && !this.isLiveCanvasLoopRunning()) {
@@ -708,31 +745,6 @@ export class CanvasRenderer {
     return indices;
   }
 
-  private redrawTransientEffectCells(): void {
-    if (this.transientEffects.length === 0) {
-      return;
-    }
-
-    const dirty = this.collectTransientEffectIndices();
-    this.expandDirty(dirty);
-
-    for (const index of this.expandedDirtyIndices) {
-      this.drawCell(index);
-    }
-  }
-
-  private redrawCells(indices: number[]): void {
-    if (indices.length === 0) {
-      return;
-    }
-
-    this.expandDirty(indices);
-
-    for (const index of this.expandedDirtyIndices) {
-      this.drawCell(index);
-    }
-  }
-
   private effectColor(kind: RenderEffectKind, role: RenderEffectRole): string {
     if (role === "B") {
       if (kind === "path-pulse") return this.colors.pathB;
@@ -773,23 +785,18 @@ export class CanvasRenderer {
 
     const pulse = 0.5 + Math.sin(now / 260) * 0.5;
     const haloAlpha = 0.22 + pulse * 0.22;
-    this.drawEndpointHalo(0, this.colors.start, haloAlpha, true);
-    this.drawEndpointHalo(this.grid.cellCount - 1, this.colors.goal, haloAlpha, false);
+    this.drawEndpointHalo(0, this.colors.start, haloAlpha);
+    this.drawEndpointHalo(this.grid.cellCount - 1, this.colors.goal, haloAlpha);
   }
 
   private drawEndpointHalo(
     index: number,
     color: string,
     alpha: number,
-    isStart: boolean,
   ): void {
     const size = this.settings.cellSize;
-    const x = (index % this.grid.width) * size;
-    const y = Math.floor(index / this.grid.width) * size;
-    const baseRadius = Math.max(2, Math.floor(size * 0.2));
-    const cx = isStart ? x + 2 + baseRadius : x + size - 2 - baseRadius;
-    const cy = isStart ? y + 2 + baseRadius : y + size - 2 - baseRadius;
-    const radius = baseRadius * 2.2;
+    const { cx, cy, radius: baseRadius } = this.endpointGeometry(index);
+    const radius = Math.min(size * 0.48, baseRadius * 1.6);
 
     this.ctx.save();
     this.ctx.globalCompositeOperation = "lighter";
@@ -819,6 +826,12 @@ export class CanvasRenderer {
     this.effectRafHandle = null;
   }
 }
+
+/**
+ * When the expanded dirty set covers at least this share of the grid, a
+ * batched full repaint beats per-cell redraws.
+ */
+const FULL_REPAINT_RATIO = 0.5;
 
 export function computeSafeDpr(
   widthPx: number,
