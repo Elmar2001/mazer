@@ -13,6 +13,38 @@ export const VIEWPORT_MAX_PIXELS = 25_000_000;
 
 export const ENGINE_MAX_STEPS_PER_FRAME = 2_000;
 
+/**
+ * Wall-clock budget (ms) the engine may spend stepping algorithms inside one
+ * animation frame. Slow plugins (per-step cost in the milliseconds on large
+ * grids) would otherwise block the worker for seconds per frame, starving
+ * pause/step commands and producing stuttering playback.
+ */
+export const ENGINE_FRAME_COMPUTE_BUDGET_MS = 14;
+
+export const ENGINE_MIN_STEP_BUDGET = 1_000;
+
+/**
+ * Upper bound on the number of steps a single phase may take before the
+ * engine's watchdog stops it. Random-walk algorithms (Aldous-Broder, Wilson,
+ * random mouse) need far more than `cells * 50` steps on long, thin grids
+ * (cover time grows with the square of the longest axis) and roughly
+ * `n log^2 n` steps on square grids, so the budget scales with both.
+ */
+export function computeStepBudget(width: number, height: number): number {
+  const safeWidth = Number.isFinite(width) ? Math.max(1, Math.floor(width)) : 1;
+  const safeHeight = Number.isFinite(height) ? Math.max(1, Math.floor(height)) : 1;
+  const cells = safeWidth * safeHeight;
+  const longestAxis = Math.max(safeWidth, safeHeight);
+  const logCells = Math.log(cells + 1);
+
+  return Math.max(
+    ENGINE_MIN_STEP_BUDGET,
+    cells * 50,
+    25 * longestAxis * longestAxis,
+    Math.ceil(1.5 * cells * logCells * logCells),
+  );
+}
+
 export const RENDERING_SHADOW_SPEED_THRESHOLD = 150;
 export const RENDERING_SHADOW_CELL_SIZE_THRESHOLD = 8;
 

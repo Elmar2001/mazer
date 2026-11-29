@@ -452,7 +452,12 @@ export function useMazeEngine(): UseMazeEngineResult {
         });
       },
       pauseResume: () => {
-        const runtime = useMazeStore.getState().runtime;
+        // Include updates queued for the next animation frame so two quick
+        // toggles inside one frame resolve to pause→resume, not pause→pause.
+        const runtime = {
+          ...useMazeStore.getState().runtime,
+          ...pendingRuntimeRef.current,
+        };
         if (runtime.paused) {
           dispatchCommand({ type: "resume" });
           queueRuntimeUpdate({ paused: false });

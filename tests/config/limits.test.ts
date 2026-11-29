@@ -10,6 +10,7 @@ import {
   clampGridHeight,
   clampGridSizeByCells,
   clampGridWidth,
+  computeStepBudget,
   clampSpeed,
   getCellSizeMax,
   getGridWidthMax,
@@ -41,5 +42,28 @@ describe("limits", () => {
 
   it("allows width values much higher than the previous 120 cap", () => {
     expect(getGridWidthMax(120, 16)).toBeGreaterThan(120);
+  });
+});
+
+describe("computeStepBudget", () => {
+  it("keeps the historical cells * 50 floor for small square grids", () => {
+    expect(computeStepBudget(8, 6)).toBe(2_400);
+  });
+
+  it("scales with the square of the longest axis for thin grids", () => {
+    // Random walks on a 2x200 ladder need O(axis^2) steps to cover it.
+    expect(computeStepBudget(2, 200)).toBeGreaterThanOrEqual(25 * 200 * 200);
+    expect(computeStepBudget(200, 2)).toBe(computeStepBudget(2, 200));
+  });
+
+  it("grows like n log^2 n on large square grids", () => {
+    const budget = computeStepBudget(200, 200);
+    expect(budget).toBeGreaterThan(40_000 * 50);
+    expect(budget).toBeLessThan(10_000_000);
+  });
+
+  it("never drops below the minimum and survives bad input", () => {
+    expect(computeStepBudget(1, 1)).toBe(1_000);
+    expect(computeStepBudget(Number.NaN, Number.POSITIVE_INFINITY)).toBe(1_000);
   });
 });

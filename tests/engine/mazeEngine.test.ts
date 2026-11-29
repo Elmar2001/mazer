@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { OverlayFlag } from "@/core/grid";
 import { generatorPlugins } from "@/core/plugins/generators";
+import { solverPlugins } from "@/core/plugins/solvers";
 import { MazeEngine, remapPatchForSecondary } from "@/engine/MazeEngine";
 import type { MazeEngineOptions } from "@/engine/types";
 
@@ -520,7 +521,7 @@ describe("maze engine resilience", () => {
     engine.startGeneration();
     engine.pause();
 
-    // 8x6 grid → budget = max(1000, 48 * 50) = 2400. Drive well past it.
+    // 8x6 grid → computeStepBudget(8, 6) = 48 * 50 = 2400. Drive well past it.
     let guard = 0;
     while (engine.getPhase() === "Generating" && guard < 4_000) {
       engine.stepOnce();
@@ -531,7 +532,7 @@ describe("maze engine resilience", () => {
     expect(guard).toBeLessThan(4_000); // did not loop forever
     expect(errorMessage).toBeDefined();
     expect(errorMessage).toContain("exceeded step budget");
-    expect(errorMessage).toContain("2400");
+    expect(errorMessage).toContain("2,400");
 
     engine.destroy();
     createSpy.mockRestore();
@@ -562,5 +563,146 @@ describe("maze engine resilience", () => {
     expect(wallOnly.wallClear).toBe(1);
     expect(wallOnly.overlaySet).toBeUndefined();
     expect(wallOnly.overlayClear).toBeUndefined();
+  });
+});
+
+describe("maze engine phase completion", () => {
+  it("battle cards report the finished race, not the previous frame", () => {
+    const engine = new MazeEngine({
+      ...BASE_OPTIONS,
+      battleMode: true,
+      solverId: "bfs",
+      solverBId: "dfs",
+    });
+    generateMaze(engine);
+    solveMaze(engine);
+
+    const battle = engine.getMetrics().battle;
+    expect(engine.getPhase()).toBe("Solved");
+    expect(battle?.solverA.done).toBe(true);
+    expect(battle?.solverB.done).toBe(true);
+    expect(battle?.solverA.solved).toBe(true);
+    expect(battle?.solverB.solved).toBe(true);
+    expect(battle?.solverA.pathLength).toBeGreaterThan(0);
+    expect(battle?.solverB.pathLength).toBeGreaterThan(0);
+
+    engine.destroy();
+  });
+
+  it("clears generator overlays when generation completes and emits the cleanup", () => {
+    const plugin = generatorPlugins.find((p) => p.id === "dfs-backtracker");
+    if (!plugin) {
+      throw new Error("dfs-backtracker plugin missing");
+    }
+
+    let stepCount = 0;
+    const createSpy = vi.spyOn(plugin, "create").mockReturnValue({
+      step() {
+        stepCount += 1;
+        if (stepCount === 1) {
+          return {
+            done: false,
+            patches: [
+              { index: 3, overlaySet: OverlayFlag.Current | OverlayFlag.Visited },
+              { index: 4, overlaySet: OverlayFlag.Frontier },
+            ],
+          };
+        }
+
+        // Finishes while leaving a stale "current" ring behind.
+        return { done: true, patches: [{ index: 5, overlaySet: OverlayFlag.Current }] };
+      },
+    });
+
+    const emitted: Array<{ index: number; overlayClear?: number }> = [];
+    const engine = new MazeEngine(BASE_OPTIONS, {
+      onPatchesApplied: (_cells, patches) => {
+        emitted.push(...patches);
+      },
+    });
+
+    engine.startGeneration();
+    engine.pause();
+    engine.stepOnce();
+    engine.stepOnce();
+
+    expect(engine.getPhase()).toBe("Generated");
+    expect(Array.from(engine.getGrid().overlays).every((value) => value === 0)).toBe(true);
+    const cleared = emitted
+      .filter((patch) => typeof patch.overlayClear === "number")
+      .map((patch) => patch.index)
+      .sort((a, b) => a - b);
+    expect(cleared).toEqual([3, 4, 5]);
+
+    engine.destroy();
+    createSpy.mockRestore();
+  });
+
+  it("clears leftover current rings when solving completes", () => {
+    const engine = new MazeEngine(BASE_OPTIONS);
+    generateMaze(engine);
+
+    const solver = solverPlugins.find((p) => p.id === "bfs");
+    if (!solver) {
+      throw new Error("bfs plugin missing");
+    }
+
+    const createSpy = vi.spyOn(solver, "create").mockReturnValue({
+      step() {
+        return {
+          done: true,
+          patches: [
+            { index: 0, overlaySet: OverlayFlag.Path | OverlayFlag.Current },
+            { index: 1, overlaySet: OverlayFlag.Current },
+          ],
+          meta: { solved: true, pathLength: 1 },
+        };
+      },
+    });
+
+    solveMaze(engine);
+    const overlays = engine.getGrid().overlays;
+    expect(engine.getPhase()).toBe("Solved");
+    expect((overlays[0] as number) & OverlayFlag.Current).toBe(0);
+    expect((overlays[1] as number) & OverlayFlag.Current).toBe(0);
+    // Non-transient overlays survive the cleanup.
+    expect((overlays[0] as number) & OverlayFlag.Path).not.toBe(0);
+
+    engine.destroy();
+    createSpy.mockRestore();
+  });
+
+  it("caps per-frame compute time so slow plugins cannot stall the loop", () => {
+    const plugin = generatorPlugins.find((p) => p.id === "dfs-backtracker");
+    if (!plugin) {
+      throw new Error("dfs-backtracker plugin missing");
+    }
+
+    // Wall time = fake-timer clock + the simulated cost of every step.
+    let simulatedCostMs = 0;
+    const nowSpy = vi
+      .spyOn(performance, "now")
+      .mockImplementation(() => Date.now() + simulatedCostMs);
+    let steps = 0;
+    const createSpy = vi.spyOn(plugin, "create").mockReturnValue({
+      step() {
+        steps += 1;
+        simulatedCostMs += 5; // every step costs 5ms of wall time
+        return { done: false, patches: [] };
+      },
+    });
+
+    const engine = new MazeEngine({ ...BASE_OPTIONS, speed: 16_000 });
+    engine.startGeneration();
+    // One frame at 16k steps/sec would normally run ~256 steps.
+    vi.advanceTimersByTime(16);
+    vi.advanceTimersByTime(16);
+
+    expect(steps).toBeGreaterThan(0);
+    expect(steps).toBeLessThanOrEqual(8);
+
+    engine.destroy();
+    createSpy.mockRestore();
+    nowSpy.mockRestore();
   });
 });
