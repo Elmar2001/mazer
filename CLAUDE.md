@@ -338,6 +338,7 @@ These are intentional design choices, not bugs — but they can confuse debuggin
 - **Snapshot throttling**: frame-driven runtime snapshots are emitted at most once per 60ms during active phases; terminal phases and command responses (`generate`, `solve`, `pause`, `resume`, `stepOnce`) always emit. In test mode (`NODE_ENV === "test"`), throttling is disabled entirely (`mazeWorkerRuntime.ts:211-234`).
 - **Grid transfer**: `gridRebuilt` events use `Transferable` (zero-copy), but `createGridSnapshot` first `.slice()`s every typed array — so it's actually a full copy before transfer (`mazeWorkerProtocol.ts:90-109`).
 - **Patch events**: use structured clone (not transferable), so they're copied on every frame.
+- **Solve start**: `startSolving()` emits overlay-clear patches only for cells that still carry solver overlays (none after a fresh generation) — there is no grid snapshot on solve. The UI ignores patch-less "everything is dirty" events (they follow a `gridRebuilt` that already repainted); together this removed two full-canvas repaints that blocked the main thread ~0.5 s at solve start on 200×200 grids.
 
 ## Known issues / improvement areas
 

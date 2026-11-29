@@ -77,13 +77,9 @@ export class MazeWorkerRuntime {
           return;
         }
         case "solve": {
+          // Cleared overlays arrive as regular patches (no grid snapshot).
           const engine = this.requireEngine();
-          const phaseBefore = engine.getPhase();
           engine.startSolving();
-
-          if (phaseBefore === "Generated" || phaseBefore === "Solved") {
-            this.emitGridSnapshot(engine);
-          }
 
           // Always report the authoritative state: if solving could not
           // start (e.g. no maze yet) the UI must not stay in a "live" state.

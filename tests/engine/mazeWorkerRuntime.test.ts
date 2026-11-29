@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { applyCellPatch } from "@/core/grid";
 import type { MazeEngineOptions } from "@/engine/types";
 import type { MazeWorkerCommand, MazeWorkerEvent } from "@/engine/mazeWorkerProtocol";
 import { deserializeGridSnapshot } from "@/engine/mazeWorkerProtocol";
@@ -191,7 +192,6 @@ describe("maze worker runtime", () => {
         height: 5,
       },
     });
-    events.length = 0;
 
     send({ type: "generate" });
     send({ type: "pause" });
@@ -208,7 +208,6 @@ describe("maze worker runtime", () => {
 
     expect(generated).toBe(true);
 
-    events.length = 0;
     send({ type: "solve" });
     send({ type: "pause" });
     let solved = false;
@@ -223,7 +222,6 @@ describe("maze worker runtime", () => {
 
     expect(solved).toBe(true);
 
-    events.length = 0;
     send({
       type: "setOptions",
       options: {
@@ -232,12 +230,27 @@ describe("maze worker runtime", () => {
     });
     send({ type: "solve" });
 
-    const syncEvent = findLastEvent(events, "gridRebuilt");
-    expect(syncEvent).toBeDefined();
+    // Replay the event stream the way the UI does: start from the last grid
+    // snapshot and apply every patch event after it.
+    let clientGrid: ReturnType<typeof deserializeGridSnapshot> | null = null;
+    for (const event of events) {
+      if (event.type === "gridRebuilt") {
+        clientGrid = deserializeGridSnapshot(event.grid);
+      } else if (event.type === "patchesApplied" && clientGrid) {
+        for (const patch of event.patches) {
+          applyCellPatch(clientGrid, patch);
+        }
+      }
+    }
 
-    const syncedGrid = deserializeGridSnapshot(syncEvent!.grid);
-    const hasAnyOverlay = Array.from(syncedGrid.overlays).some((value) => value !== 0);
-    expect(hasAnyOverlay).toBe(false);
+    expect(clientGrid).not.toBeNull();
+    // The previous solve's visited/path overlays must be gone on the client
+    // too, without needing a full-grid snapshot.
+    const staleOverlay = Array.from(clientGrid!.overlays).some((value) => value !== 0);
+    expect(staleOverlay).toBe(false);
+    expect(
+      events.filter((event) => event.type === "gridRebuilt").length,
+    ).toBe(2); // init + generate only
 
     runtime.dispose();
   });

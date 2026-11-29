@@ -706,3 +706,42 @@ describe("maze engine phase completion", () => {
     nowSpy.mockRestore();
   });
 });
+
+describe("maze engine solve start", () => {
+  it("emits nothing after a fresh generation and only real clears on a re-solve", () => {
+    const emitted: Array<{ cells: number[]; patches: Array<{ overlayClear?: number }> }> = [];
+    const engine = new MazeEngine(BASE_OPTIONS, {
+      onPatchesApplied: (cells, patches) => {
+        emitted.push({ cells, patches });
+      },
+    });
+
+    generateMaze(engine);
+    emitted.length = 0;
+    engine.startSolving();
+    engine.pause();
+    // Generation completion already cleared every overlay: no repaint needed.
+    expect(emitted).toHaveLength(0);
+
+    let guard = 0;
+    while (engine.getPhase() !== "Solved" && guard < 5_000) {
+      engine.stepOnce();
+      guard += 1;
+    }
+
+    const overlays = engine.getGrid().overlays;
+    const dirtyBefore = Array.from(overlays).filter((value) => value !== 0).length;
+    expect(dirtyBefore).toBeGreaterThan(0);
+
+    emitted.length = 0;
+    engine.startSolving();
+    engine.pause();
+
+    expect(emitted).toHaveLength(1);
+    expect(emitted[0]?.cells).toHaveLength(dirtyBefore);
+    expect(emitted[0]?.patches.every((patch) => typeof patch.overlayClear === "number")).toBe(true);
+    expect(Array.from(engine.getGrid().overlays).every((value) => value === 0)).toBe(true);
+
+    engine.destroy();
+  });
+});
