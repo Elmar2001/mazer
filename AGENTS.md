@@ -6,14 +6,15 @@
 - `src/engine/`: Runtime orchestration (`MazeEngine.ts`) and worker runtime/protocol.
 - `src/render/`: Canvas renderer (`CanvasRenderer.ts`) with dirty-cell redraw behavior.
 - `src/ui/`: React components, Zustand store, hooks, algorithm constants/docs.
-- `tests/`: Vitest suites grouped by domain (`tests/core`, `tests/engine`, `tests/config`).
+- `tests/`: Vitest suites grouped by domain (`tests/core`, `tests/engine`, `tests/config`, `tests/render`, `tests/ui`).
+- `scripts/serve-static.mjs`: dependency-free static server used by `npm run start`.
 
 ## Build, Test, and Development Commands
 - `npm install`: Install dependencies.
 - `npm run dev`: Start local dev server at `http://localhost:3000`.
 - `npm run build`: Create a production build.
-- `npm run start`: Serve the production build.
-- `npm run lint`: Run ESLint (`next lint --max-warnings=0`).
+- `npm run start`: Serve the static production build in `out/` (run `npm run build` first; `next start` does not support `output: "export"`).
+- `npm run lint`: Run ESLint (`eslint . --max-warnings=0`).
 - `npm run typecheck`: Run TypeScript checks (`tsc --noEmit`).
 - `npm test`: Run all tests once with Vitest.
 - `npm run test:watch`: Run tests in watch mode.

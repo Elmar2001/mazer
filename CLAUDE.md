@@ -6,7 +6,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ```bash
 npm run dev          # Start Next.js dev server
-npm run build        # Production build
+npm run build        # Production build (static export to ./out)
+npm run start        # Serve ./out (scripts/serve-static.mjs; `next start` can't serve exports)
 npm run lint         # ESLint (--max-warnings=0)
 npm run typecheck    # TypeScript check (tsc --noEmit)
 npm test             # Run all tests (Vitest)
@@ -95,6 +96,7 @@ Mulberry32 PRNG seeded via FNV-1a string hash. Uses `Math.imul` for C-style 32-b
 2. **Cycle count** via Euler characteristic: `cycleCount = max(0, edgeCount − cellCount + componentCount)`. For a spanning tree this is always 0.
 3. **Component count**: BFS flood-fill O(N).
 4. **Shortest path count**: two-pass BFS (distances then forward propagation), capped at 1,000,000. Uses `Float64Array` (not `Int32Array`) because counts can exceed 2³¹ on loopy mazes before capping.
+5. **Shortest path length** (`shortestPathLength`, cells on a shortest path, 0 if unreachable): the UI compares solver paths against it ("optimal" / "+N" badges).
 
 #### Plugin system
 
@@ -126,7 +128,7 @@ Idle ──────────────────────► Gener
 Any state ─── reset() ───► Idle
 ```
 
-`completePhase()` handles `Generating → Generated`: nulls the stepper, sets `paused = true`, computes graph metrics, emits `onPhaseChange`.
+`completePhase()` handles `Generating → Generated`: nulls the stepper, sets `paused = true`, clears **all** overlays (generator overlays only visualize construction), computes graph metrics, emits `onPhaseChange`. For `Solving → Solved` it syncs the final battle snapshot *before* releasing the solver runtimes and clears leftover `Current`/`CurrentB` rings. Cleanup changes are queued in `pendingPhasePatches` and emitted with the step that completed the phase, so listeners holding a grid copy stay in sync.
 
 #### RAF frame loop (`onFrame`)
 
@@ -142,7 +144,9 @@ while (accumulatorMs >= stepInterval && iteration < ENGINE_MAX_STEPS_PER_FRAME &
 }
 // single onPatchesApplied emit per frame with deduplicated dirtyCells Set
 ```
-`ENGINE_MAX_STEPS_PER_FRAME = 2000` prevents unbounded computation per frame. At 16,000 steps/sec on a 60fps machine, the engine executes ~267 steps/frame — well within the cap. In Node.js (Vitest), `requestAnimationFrame` is absent; engine falls back to `setTimeout(..., 16)`.
+`ENGINE_MAX_STEPS_PER_FRAME = 2000` caps steps per frame and `ENGINE_FRAME_COMPUTE_BUDGET_MS = 14` caps wall time per frame (slow plugins on big grids would otherwise block the worker for seconds and delay pause commands); the accumulator backlog is capped at one frame's worth. At 16,000 steps/sec on a 60fps machine, the engine executes ~267 steps/frame. In Node.js (Vitest), `requestAnimationFrame` is absent; engine falls back to `setTimeout(..., 16)`.
+
+**Step budget (watchdog)**: `computeStepBudget(w, h)` = max(1000, cells·50, 25·longestAxis², 1.5·cells·ln²(cells)) — random-walk algorithms need ~n·log²n steps on square grids and ~axis² on thin ones. Exceeding it stops the phase with an `onError` message naming the algorithm. Solvers receive the budget as `options.stepBudget` so incomplete ones (random mouse) can give up gracefully first.
 
 #### Battle mode
 
@@ -155,6 +159,8 @@ Both `solverPrimary` (role `"A"`) and `solverSecondary` (role `"B"`) step in the
 
 `gridRebuilt` events transfer all four TypedArray `.buffer`s as `Transferable` objects (zero-copy; sender's buffers become detached). Patch arrays use structured clone. `useMazeEngine` tries Worker first and falls back to in-thread `MazeWorkerRuntime` if `Worker` is unavailable.
 
+Runtime snapshots driven by frames are throttled (60 ms), but snapshots answering `generate`/`solve`/`pause`/`resume`/`stepOnce` are **forced**: a throttled pause snapshot used to leave the UI showing "paused" while the engine kept running. The hook's `pauseResume` also folds not-yet-flushed queued updates into its decision.
+
 ---
 
 ### 3. Renderer (`src/render/CanvasRenderer.ts`)
@@ -163,7 +169,11 @@ Both `solverPrimary` (role `"A"`) and `solverSecondary` (role `"B"`) step in the
 
 **Dirty expansion** — `renderDirty(cells)` expands each dirty cell to its four cardinal neighbors. Walls use `fillRect` straddling the cell boundary (offset by `hw = wallWidth/2`), so a North wall of cell `i` visually overlaps cell `i - width`. Without expansion, repainting only `i` leaves stale pixels in the neighbor.
 
-**Wall rendering** — `fillRect` not `strokeRect`. Reason: `strokeRect` leaves sub-pixel corner gaps where perpendicular walls meet. Filled rectangles that straddle the boundary share pixels between adjacent cells — no gaps.
+**Wall rendering** — geometry lives in `wallGeometry.ts` (pure, tested): strips centred on lattice lines plus a square **post** on every lattice point a wall touches (without posts, L-turns get a notch at the outer corner). Boundary strips are shifted inward so the outer frame keeps full thickness. Walls and posts are batched into one path per pass (`fillWalls`). A dirty cell redraws its body, then its 4 edge strips and 4 corner posts; the 4-neighbour expansion covers every cell around an affected post. If the expanded dirty set reaches `FULL_REPAINT_RATIO` (50%) of the grid, `renderAll()` runs instead.
+
+**Battle paths** — when a cell is on both paths, Path B is drawn as an inset square inside Path A so both stay visible.
+
+**Display size** — the canvas CSS size is 100% of `.canvasFrame`; `CanvasViewport` sizes the frame (and scales it down to the stage when "fit to view" is on, via a `ResizeObserver`). The backing store stays at `cellSize × dpr`.
 
 **Shadow blur** — gated on `cellSize >= 12`. Shadow blur forces software rendering in many browsers; skipping it on dense grids (small cell size) avoids the performance cost entirely.
 
@@ -177,7 +187,9 @@ Both `solverPrimary` (role `"A"`) and `solverSecondary` (role `"B"`) step in the
 
 - **`MazeSettings`**: all user-configurable options. Setters clamp via `src/config/limits.ts` (e.g., `setGridWidth` calls `clampGridWidth(value, height, cellSize)` for multi-axis constraint enforcement). Defaults: generator `dfs-backtracker`, solver `bfs`, speed 60 steps/sec, grid 40×25 at 16px/cell, seed `"mazer"`.
 - **`MazeRuntime`**: `phase`, `paused`, `metrics` (full `MazeMetrics`), active pseudocode lines for generator and both solvers.
-- **`MazeUI`**: sidebar collapse, HUD visibility, metrics expansion state.
+- **`MazeUI`**: sidebar collapse, HUD visibility, metrics expansion state, `fitToView`.
+
+`settings` and `ui` persist to localStorage (`mazer:settings`) via zustand `persist` with `skipHydration`. `useHydrateSettings()` (called before `useMazeEngine` in `app/page.tsx`, so effects run in that order) restores them after mount; values are passed through `sanitizeSettings`/`sanitizeUi` (unknown plugin ids fall back to defaults, numbers clamp like the setters). Writes are blocked until hydration — zustand writes on every `set`, and child effects run before the page's effect, so defaults would otherwise overwrite saved settings.
 
 #### `useMazeEngine` hook — three bridging patterns
 
@@ -256,13 +268,17 @@ Tests live under `tests/` (`core`, `engine`, `config`). Vitest with Node environ
 | File | Key assertions |
 |---|---|
 | `core/generators.test.ts` | Determinism (same seed → same `walls` array), full connectivity (BFS from cell 0), topology invariants (`cycleCount=0` for perfect-planar) |
-| `core/solvers.test.ts` | Path validity, goal reachability, visualization pacing regressions |
+| `core/solvers.test.ts` | Path validity, goal reachability, pacing regressions, optimality on weave mazes, termination on unreachable goals, painted path == reported path, no leftover `Current` |
 | `core/graphMetrics.test.ts` | Euler characteristic, dead-end count, shortest path count |
 | `core/rng.test.ts` | Same seed → same sequence; distribution |
 | `engine/mazeEngine.test.ts` | Phase transitions, RAF batching, callback contract |
 | `engine/mazeWorker.test.ts` | Grid serialization/deserialization, command handling |
 | `engine/mazeWorkerRuntime.test.ts` | Event emission, active line tracking |
-| `config/limits.test.ts` | Boundary values, NaN/Infinity inputs |
+| `config/limits.test.ts` | Boundary values, NaN/Infinity inputs, `computeStepBudget` |
+| `core/algorithmCatalog.test.ts` | Docs/pseudocode coverage; every plugin reports only existing pseudocode lines |
+| `render/wallGeometry.test.ts` | Boundary strips, L-corner posts, per-cell vs full-repaint rect sets |
+| `ui/mazeStore.test.ts` | Setter clamping, persistence sanitization, seed randomizer |
+| `ui/metricsLabels.test.ts` | Battle verdict ordering and path-quality badges |
 
 Engine tests use `vi.useFakeTimers()` + `vi.advanceTimersByTime(N)` to drive the RAF loop (falls back to `setTimeout` in Node). The accumulator arithmetic is identical to production.
 
@@ -315,19 +331,19 @@ These are intentional design choices, not bugs — but they can confuse debuggin
 - `sendCommand()` is a **no-op** when no worker/runtime transport exists (`useMazeEngine.ts:81-95`).
 - `startSolving()` **silently returns** if phase is not `Generated` or `Solved` (`MazeEngine.ts:176-179`).
 - Worker creation failures are **logged to console and downgraded** to in-thread fallback — no user-visible error (`useMazeEngine.ts:221-225`).
-- An exception inside `step()` **silently crashes** the animation loop (no error boundary — see known issues).
+- An exception inside `step()` is caught by the engine: the phase drops to `Idle`, the loop stops, and `onError` reports "Generation failed: …" / "Solve failed: …" (shown in the error banner).
 
 ## Worker runtime details
 
-- **Snapshot throttling**: runtime snapshots are emitted at most once per 60ms, except in terminal phases where they emit immediately. In test mode (`NODE_ENV === "test"`), throttling is disabled entirely (`mazeWorkerRuntime.ts:211-234`).
+- **Snapshot throttling**: frame-driven runtime snapshots are emitted at most once per 60ms during active phases; terminal phases and command responses (`generate`, `solve`, `pause`, `resume`, `stepOnce`) always emit. In test mode (`NODE_ENV === "test"`), throttling is disabled entirely (`mazeWorkerRuntime.ts:211-234`).
 - **Grid transfer**: `gridRebuilt` events use `Transferable` (zero-copy), but `createGridSnapshot` first `.slice()`s every typed array — so it's actually a full copy before transfer (`mazeWorkerProtocol.ts:90-109`).
 - **Patch events**: use structured clone (not transferable), so they're copied on every frame.
 
 ## Known issues / improvement areas
 
-- **No plugin error boundary**: an exception inside `step()` propagates to the RAF callback and silently crashes the animation loop. Should add try/catch in `processGenerationStep`/`processSolverRuntime` to emit an `error` event and transition to `Idle`.
-- **No step-count watchdog**: an algorithm that never sets `done: true` runs forever. A configurable `maxSteps` limit (e.g. `10 * cellCount`) would auto-complete runaway phases.
 - **No OffscreenCanvas**: moving canvas rendering to the worker would eliminate the only remaining main-thread cost during animation.
-- **`expandDirty` Set allocation**: creates a new `Set<number>` on every `renderDirty` call — GC pressure at high step rates. A reusable pre-cleared Set would fix this.
 - **Plugin IDs are plain strings**: typos won't error at compile time. Branded types (`type GeneratorPluginId = string & { __brand: "GeneratorPluginId" }`) would fix this.
 - **Hardcoded endpoints**: start=0 (top-left), goal=cellCount-1 (bottom-right) are fixed in `MazeEngine`. No configurable or random endpoints yet.
+- **BFS fallbacks**: several heuristic solvers (genetic, ant colony, physarum, electric circuit, potential field) fall back to a BFS path when their own search fails. Physarum and electric-circuit highlight their "fallback" pseudocode line; none of them flag it in the metrics yet.
+- **Generator-level leftovers**: some experimental generators still leave `Current` overlays when they finish; the engine clears them at phase completion, but tests that run plugins directly will see them.
+- **Slow experimental generators on 200×200**: sandpile, ant-colony, wave-function-collapse and DLA take 15–25 s of compute at max size (the per-frame compute budget keeps the UI responsive).
