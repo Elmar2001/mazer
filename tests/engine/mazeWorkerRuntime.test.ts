@@ -358,3 +358,47 @@ describe("maze worker runtime", () => {
     runtime.dispose();
   });
 });
+
+describe("maze worker runtime snapshot throttling", () => {
+  it("never throttles the snapshot that answers pause/resume/step commands", () => {
+    const previousEnv = process.env.NODE_ENV;
+    // Throttling is disabled in test mode; emulate production to reproduce
+    // the race where a pause landed inside the 60ms throttle window.
+    (process.env as Record<string, string | undefined>).NODE_ENV = "production";
+
+    try {
+      const { events, runtime, send } = createHarness();
+      send({ type: "init", options: { ...BASE_OPTIONS, width: 12, height: 12 } });
+      send({ type: "generate" });
+
+      events.length = 0;
+      send({ type: "pause" });
+      expect(findLastEvent(events, "runtimeSnapshot")?.runtime.paused).toBe(true);
+
+      events.length = 0;
+      send({ type: "resume" });
+      expect(findLastEvent(events, "runtimeSnapshot")?.runtime.paused).toBe(false);
+
+      events.length = 0;
+      send({ type: "stepOnce" });
+      expect(findLastEvent(events, "runtimeSnapshot")?.runtime.paused).toBe(true);
+
+      runtime.dispose();
+    } finally {
+      (process.env as Record<string, string | undefined>).NODE_ENV = previousEnv;
+    }
+  });
+
+  it("reports an idle, paused state when solve is requested before generating", () => {
+    const { events, runtime, send } = createHarness();
+    send({ type: "init", options: BASE_OPTIONS });
+    events.length = 0;
+
+    send({ type: "solve" });
+    const snapshot = findLastEvent(events, "runtimeSnapshot");
+    expect(snapshot?.runtime.phase).toBe("Idle");
+    expect(snapshot?.runtime.paused).toBe(true);
+
+    runtime.dispose();
+  });
+});

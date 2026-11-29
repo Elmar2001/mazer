@@ -1,7 +1,9 @@
 import {
+  ENGINE_FRAME_COMPUTE_BUDGET_MS,
   ENGINE_MAX_STEPS_PER_FRAME,
   clampGridSizeByCells,
   clampSpeed,
+  computeStepBudget,
 } from "@/config/limits";
 import {
   ALL_SOLVER_OVERLAY_MASK,
@@ -62,7 +64,19 @@ const SOLVER_INDEX = new Map(solverPlugins.map((plugin) => [plugin.id, plugin]))
 
 const MAX_FRAME_DELTA_MS = 250;
 
+/** Clears every overlay bit (overlays are stored in a Uint16Array). */
+const ALL_OVERLAY_BITS = 0xffff;
+
+const CURRENT_OVERLAY_BITS = OverlayFlag.Current | OverlayFlag.CurrentB;
+
 type SolverRole = "A" | "B";
+
+interface StepOutcome {
+  done: boolean;
+  dirtyCells: number[];
+  patches: CellPatch[];
+  meta?: StepMeta;
+}
 
 interface SolverRuntime {
   id: MazeEngineOptions["solverId"];
@@ -101,6 +115,15 @@ export class MazeEngine implements MazeEnginePublicApi {
   private phaseStepCount = 0;
 
   private phaseStepBudget = 0;
+
+  private activeLabel = "";
+
+  /**
+   * Cleanup patches produced when a phase completes (e.g. clearing stale
+   * "current" rings). They are applied to the engine grid immediately and
+   * flushed to listeners together with the step that completed the phase.
+   */
+  private pendingPhasePatches: CellPatch[] = [];
 
   private activeDirtySet = new Set<number>();
 
@@ -167,6 +190,8 @@ export class MazeEngine implements MazeEnginePublicApi {
 
     this.solverPrimary = null;
     this.solverSecondary = null;
+    this.activeLabel = plugin.label;
+    this.pendingPhasePatches = [];
 
     this.phase = "Generating";
     this.emitPhase();
@@ -188,6 +213,7 @@ export class MazeEngine implements MazeEnginePublicApi {
     clearOverlays(this.grid, ALL_SOLVER_OVERLAY_MASK);
     const graphSnapshot = this.metrics.graph ? { ...this.metrics.graph } : null;
     this.metrics = { ...DEFAULT_METRICS, graph: graphSnapshot };
+    this.resetPhaseBudget();
 
     const solverAPlugin = this.getSolverPlugin(this.options.solverId);
 
@@ -213,11 +239,14 @@ export class MazeEngine implements MazeEnginePublicApi {
     }
 
     this.generatorStepper = null;
+    this.activeLabel = this.solverSecondary
+      ? `${this.solverPrimary.label} vs ${this.solverSecondary.label}`
+      : this.solverPrimary.label;
+    this.pendingPhasePatches = [];
 
     this.phase = "Solving";
     this.emitPhase();
 
-    this.resetPhaseBudget();
     this.paused = false;
     this.lastFrameTs = 0;
     this.accumulatorMs = 0;
@@ -276,6 +305,7 @@ export class MazeEngine implements MazeEnginePublicApi {
     this.generatorStepper = null;
     this.solverPrimary = null;
     this.solverSecondary = null;
+    this.pendingPhasePatches = [];
     this.phase = "Idle";
     this.paused = true;
     this.metrics = { ...DEFAULT_METRICS };
@@ -322,6 +352,7 @@ export class MazeEngine implements MazeEnginePublicApi {
     this.generatorStepper = null;
     this.solverPrimary = null;
     this.solverSecondary = null;
+    this.pendingPhasePatches = [];
     this.phase = "Idle";
     this.paused = true;
     this.metrics = { ...DEFAULT_METRICS };
@@ -377,6 +408,7 @@ export class MazeEngine implements MazeEnginePublicApi {
       let latestMeta: StepMeta | undefined;
       let stepped = false;
       let iteration = 0;
+      const frameComputeStart = nowMs();
 
       while (
         this.accumulatorMs >= stepInterval &&
@@ -401,6 +433,17 @@ export class MazeEngine implements MazeEnginePublicApi {
         if (result.done) {
           break;
         }
+
+        if (nowMs() - frameComputeStart >= ENGINE_FRAME_COMPUTE_BUDGET_MS) {
+          break;
+        }
+      }
+
+      // Never let an unserviceable backlog build up (slow plugins or a
+      // throttled tab): at most one frame's worth of steps may carry over.
+      const maxBacklogMs = stepInterval * ENGINE_MAX_STEPS_PER_FRAME;
+      if (this.accumulatorMs > maxBacklogMs) {
+        this.accumulatorMs = maxBacklogMs;
       }
 
       if (stepped) {
@@ -417,12 +460,8 @@ export class MazeEngine implements MazeEnginePublicApi {
     }
   }
 
-  private processStep():
-    | { done: boolean; dirtyCells: number[]; patches: CellPatch[]; meta?: StepMeta }
-    | null {
-    let result:
-      | { done: boolean; dirtyCells: number[]; patches: CellPatch[]; meta?: StepMeta }
-      | null = null;
+  private processStep(): StepOutcome | null {
+    let result: StepOutcome | null = null;
 
     try {
       if (this.phase === "Generating") {
@@ -440,10 +479,32 @@ export class MazeEngine implements MazeEnginePublicApi {
     }
 
     if (!result.done && this.checkStepBudget()) {
-      return null;
+      result = { ...result, done: true };
     }
 
-    return result;
+    return this.withPendingPhasePatches(result);
+  }
+
+  /**
+   * Appends phase-completion cleanup patches to the step that completed the
+   * phase. A fresh array is built so plugin-owned arrays are never mutated.
+   */
+  private withPendingPhasePatches(result: StepOutcome): StepOutcome {
+    if (this.pendingPhasePatches.length === 0) {
+      return result;
+    }
+
+    const cleanup = this.pendingPhasePatches;
+    this.pendingPhasePatches = [];
+
+    const patches = result.patches.slice();
+    const dirtyCells = result.dirtyCells.slice();
+    for (const patch of cleanup) {
+      patches.push(patch);
+      dirtyCells.push(patch.index);
+    }
+
+    return { ...result, patches, dirtyCells };
   }
 
   private checkStepBudget(): boolean {
@@ -453,14 +514,27 @@ export class MazeEngine implements MazeEnginePublicApi {
     }
 
     const budget = this.phaseStepBudget;
+    const label = this.activeLabel || "Algorithm";
+    const phaseVerb = this.phase === "Solving" ? "solve" : "generation";
     this.stopLoop();
+
+    if (this.phase === "Solving") {
+      for (const runtime of [this.solverPrimary, this.solverSecondary]) {
+        if (runtime && !runtime.done) {
+          runtime.done = true;
+          runtime.metrics.done = true;
+          recomputeSolverDerived(runtime.metrics);
+        }
+      }
+    }
+
+    this.completePhase();
     this.generatorStepper = null;
     this.solverPrimary = null;
     this.solverSecondary = null;
     this.paused = true;
-    this.completePhase();
     this.callbacks.onError?.(
-      `Algorithm exceeded step budget (${budget} steps) — stopped.`,
+      `${label} exceeded step budget (${budget.toLocaleString("en-US")} steps) — ${phaseVerb} stopped early.`,
     );
 
     return true;
@@ -472,6 +546,7 @@ export class MazeEngine implements MazeEnginePublicApi {
     this.generatorStepper = null;
     this.solverPrimary = null;
     this.solverSecondary = null;
+    this.pendingPhasePatches = [];
     this.phase = "Idle";
     this.paused = true;
     this.emitPhase();
@@ -489,9 +564,7 @@ export class MazeEngine implements MazeEnginePublicApi {
     }
   }
 
-  private processGenerationStep():
-    | { done: boolean; dirtyCells: number[]; patches: CellPatch[]; meta?: StepMeta }
-    | null {
+  private processGenerationStep(): StepOutcome | null {
     const stepper = this.generatorStepper;
     if (!stepper) {
       return null;
@@ -526,9 +599,7 @@ export class MazeEngine implements MazeEnginePublicApi {
     };
   }
 
-  private processSolvingStep():
-    | { done: boolean; dirtyCells: number[]; patches: CellPatch[]; meta?: StepMeta }
-    | null {
+  private processSolvingStep(): StepOutcome | null {
     const dirtyCells = this.stepDirtyCells;
     const patches = this.stepPatches;
     dirtyCells.length = 0;
@@ -671,6 +742,7 @@ export class MazeEngine implements MazeEnginePublicApi {
         ...(this.options.solverParams ?? {}),
         startIndex: 0,
         goalIndex: this.grid.cellCount - 1,
+        stepBudget: this.phaseStepBudget,
       },
     });
 
@@ -760,13 +832,16 @@ export class MazeEngine implements MazeEnginePublicApi {
 
   private resetPhaseBudget(): void {
     this.phaseStepCount = 0;
-    this.phaseStepBudget = Math.max(1000, this.grid.cellCount * 50);
+    this.phaseStepBudget = computeStepBudget(this.grid.width, this.grid.height);
   }
 
   private completePhase(): void {
     if (this.phase === "Generating") {
       this.generatorStepper = null;
       this.paused = true;
+      // Generator overlays only visualize the construction process; a
+      // finished maze starts clean (no stale "current" rings or tints).
+      this.queueOverlayCleanup(ALL_OVERLAY_BITS);
       this.metrics.graph = analyzeMazeGraph(
         this.grid,
         0,
@@ -778,11 +853,32 @@ export class MazeEngine implements MazeEnginePublicApi {
     }
 
     if (this.phase === "Solving") {
+      // Capture the final per-solver numbers before the runtimes are dropped,
+      // otherwise battle cards freeze on the previous frame's snapshot.
+      this.syncBattleMetricsSnapshot();
+      this.queueOverlayCleanup(CURRENT_OVERLAY_BITS);
       this.solverPrimary = null;
       this.solverSecondary = null;
       this.paused = true;
       this.phase = "Solved";
       this.emitPhase();
+    }
+  }
+
+  /**
+   * Clears the given overlay bits on every cell that still carries them and
+   * queues matching patches so listeners holding a grid copy stay in sync.
+   */
+  private queueOverlayCleanup(mask: number): void {
+    const overlays = this.grid.overlays;
+    for (let index = 0; index < this.grid.cellCount; index += 1) {
+      if (((overlays[index] as number) & mask) === 0) {
+        continue;
+      }
+
+      const patch: CellPatch = { index, overlayClear: mask };
+      applyCellPatch(this.grid, patch);
+      this.pendingPhasePatches.push(patch);
     }
   }
 

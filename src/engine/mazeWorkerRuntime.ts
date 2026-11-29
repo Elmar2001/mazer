@@ -28,6 +28,8 @@ function createEmptyLineState(): ActiveLineState {
   };
 }
 
+const SNAPSHOT_THROTTLE_MS = 60;
+
 function isActivePhase(phase: MazePhase): boolean {
   return phase === "Generating" || phase === "Solving";
 }
@@ -68,9 +70,12 @@ export class MazeWorkerRuntime {
         case "setSpeed":
           this.requireEngine().setSpeed(command.speed);
           return;
-        case "generate":
-          this.requireEngine().startGeneration();
+        case "generate": {
+          const engine = this.requireEngine();
+          engine.startGeneration();
+          this.emitRuntimeSnapshot(engine.getMetrics(), true);
           return;
+        }
         case "solve": {
           const engine = this.requireEngine();
           const phaseBefore = engine.getPhase();
@@ -80,13 +85,16 @@ export class MazeWorkerRuntime {
             this.emitGridSnapshot(engine);
           }
 
+          // Always report the authoritative state: if solving could not
+          // start (e.g. no maze yet) the UI must not stay in a "live" state.
+          this.emitRuntimeSnapshot(engine.getMetrics(), true);
           return;
         }
         case "pause": {
           const engine = this.requireEngine();
           engine.pause();
           this.paused = true;
-          this.emitRuntimeSnapshot(engine.getMetrics());
+          this.emitRuntimeSnapshot(engine.getMetrics(), true);
           return;
         }
         case "resume": {
@@ -95,7 +103,7 @@ export class MazeWorkerRuntime {
           if (isActivePhase(this.phase)) {
             this.paused = false;
           }
-          this.emitRuntimeSnapshot(engine.getMetrics());
+          this.emitRuntimeSnapshot(engine.getMetrics(), true);
           return;
         }
         case "stepOnce": {
@@ -103,7 +111,7 @@ export class MazeWorkerRuntime {
           engine.pause();
           this.paused = true;
           engine.stepOnce();
-          this.emitRuntimeSnapshot(engine.getMetrics());
+          this.emitRuntimeSnapshot(engine.getMetrics(), true);
           return;
         }
         case "reset":
@@ -163,7 +171,7 @@ export class MazeWorkerRuntime {
 
         const currentMetrics = this.engine?.getMetrics();
         if (currentMetrics) {
-          this.emitRuntimeSnapshot(currentMetrics);
+          this.emitRuntimeSnapshot(currentMetrics, true);
         }
       },
       onGridRebuilt: (grid) => {
@@ -217,10 +225,17 @@ export class MazeWorkerRuntime {
     }
   }
 
-  private emitRuntimeSnapshot(metrics: MazeMetrics): void {
+  /**
+   * Emits the runtime snapshot (phase, paused flag, metrics, active lines).
+   * Frame-driven snapshots are throttled while a phase is animating, but
+   * `force` bypasses the throttle: snapshots answering a user command carry
+   * the authoritative `paused` flag and must never be dropped, or the UI can
+   * show "paused" while the engine keeps stepping (and vice versa).
+   */
+  private emitRuntimeSnapshot(metrics: MazeMetrics, force = false): void {
     const now = Date.now();
-    if (!this.isTestMode && now - this.lastSnapshotTs < 60) {
-      if (this.phase !== "Solved" && this.phase !== "Generated" && this.phase !== "Idle") {
+    if (!force && !this.isTestMode && now - this.lastSnapshotTs < SNAPSHOT_THROTTLE_MS) {
+      if (isActivePhase(this.phase)) {
         return;
       }
     }
