@@ -430,6 +430,13 @@ export function ControlPanel({ controls }: ControlPanelProps) {
         ) {
           return;
         }
+
+        // Space/Enter on a focused button or link activate it natively;
+        // hijacking them for pause/resume caused double actions in browsers
+        // that activate buttons on key-up.
+        if ((event.key === " " || event.key === "Enter") && (tag === "BUTTON" || tag === "A")) {
+          return;
+        }
       }
 
       if (event.key === "Escape") {
