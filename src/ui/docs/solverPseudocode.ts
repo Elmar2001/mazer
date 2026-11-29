@@ -9,14 +9,14 @@ export interface SolverPseudocodeDoc {
 export const SOLVER_PSEUDOCODE: Record<SolverPluginId, SolverPseudocodeDoc> = {
   "random-mouse": {
     title: "Random Mouse",
-    summary: "Pure random local walking until the goal is reached.",
+    summary: "Follows passages and picks a random branch at every junction until it stumbles onto the goal.",
     lines: [
       "initialize at start and mark visited/current",
       "if current is goal: reconstruct and finish",
-      "pick random open neighbor and move",
+      "follow the passage; at junctions pick a random branch (reverse only at dead ends)",
       "record first-discovery parent edges",
       "if goal reached: mark path and finish",
-      "if no open neighbors: no path",
+      "if stuck or the move budget is spent: give up (no path)",
     ],
   },
   bfs: {
@@ -99,13 +99,13 @@ export const SOLVER_PSEUDOCODE: Record<SolverPluginId, SolverPseudocodeDoc> = {
   },
   "iterative-deepening-dfs": {
     title: "Iterative Deepening DFS (IDDFS)",
-    summary: "Depth-limited DFS repeated with increasing limit.",
+    summary: "Depth-limited DFS repeated with a growing depth limit.",
     lines: [
       "initialize depth limit to zero",
-      "run depth-limited DFS from start with current limit",
-      "if goal found: reconstruct path and finish",
-      "increase depth limit and repeat search",
-      "if limit exceeds safe cap without goal: no path",
+      "run depth-limited DFS (skip cells already reached at a shallower depth)",
+      "if goal found: the DFS stack is the path; finish",
+      "increase depth limit and restart from start",
+      "if nothing was cut off or no new cells were reached: no path",
     ],
   },
   "greedy-best-first": {
@@ -132,14 +132,8 @@ export const SOLVER_PSEUDOCODE: Record<SolverPluginId, SolverPseudocodeDoc> = {
   },
   "collision-solver": {
     title: "Collision Solver (Bidirectional BFS)",
-    summary: "Alias wrapper for Bidirectional BFS.",
-    lines: [
-      "delegate stepper creation to bidirectional-bfs",
-      "run canonical bidirectional BFS expansion step",
-      "emit canonical patches/metrics unchanged",
-      "repeat until canonical implementation finishes",
-      "surface results under collision-solver id",
-    ],
+    summary: "Same algorithm as Bidirectional BFS: two BFS frontiers grow until they collide.",
+    lines: [], // shared with bidirectional-bfs (see SOLVER_PSEUDOCODE_ALIAS_SOURCES)
   },
   "dead-end-filling": {
     title: "Dead-End Filling",
@@ -167,25 +161,13 @@ export const SOLVER_PSEUDOCODE: Record<SolverPluginId, SolverPseudocodeDoc> = {
   },
   "blind-alley-sealer": {
     title: "Blind Alley Sealer (Dead-End Filling)",
-    summary: "Alias wrapper for Dead-End Filling.",
-    lines: [
-      "delegate stepper creation to dead-end-filling",
-      "run canonical dead-end elimination step",
-      "emit canonical patches/metrics unchanged",
-      "repeat until canonical implementation finishes",
-      "surface results under blind-alley-sealer id",
-    ],
+    summary: "Same algorithm as Dead-End Filling: seals blind alleys until only the route remains.",
+    lines: [], // shared with dead-end-filling (see SOLVER_PSEUDOCODE_ALIAS_SOURCES)
   },
   "blind-alley-filler": {
     title: "Blind Alley Filler (Dead-End Filling)",
-    summary: "Alias wrapper for Dead-End Filling.",
-    lines: [
-      "delegate stepper creation to dead-end-filling",
-      "run canonical dead-end elimination step",
-      "emit canonical patches/metrics unchanged",
-      "repeat until canonical implementation finishes",
-      "surface results under blind-alley-filler id",
-    ],
+    summary: "Same algorithm as Dead-End Filling: fills blind alleys until only the route remains.",
+    lines: [], // shared with dead-end-filling (see SOLVER_PSEUDOCODE_ALIAS_SOURCES)
   },
   "weighted-astar": {
     title: "Weighted A*",
@@ -212,25 +194,13 @@ export const SOLVER_PSEUDOCODE: Record<SolverPluginId, SolverPseudocodeDoc> = {
   },
   "flood-fill": {
     title: "Flood Fill (Lee Wavefront)",
-    summary: "Alias wrapper for Lee Wavefront.",
-    lines: [
-      "delegate stepper creation to lee-wavefront",
-      "run canonical wavefront expansion/trace step",
-      "emit canonical patches/metrics unchanged",
-      "repeat until canonical implementation finishes",
-      "surface results under flood-fill id",
-    ],
+    summary: "Same algorithm as Lee Wavefront: flood distances from the goal, then walk downhill.",
+    lines: [], // shared with lee-wavefront (see SOLVER_PSEUDOCODE_ALIAS_SOURCES)
   },
   "shortest-path-finder": {
     title: "Shortest Path Finder (BFS)",
-    summary: "Alias wrapper for Breadth-First Search (BFS).",
-    lines: [
-      "delegate stepper creation to bfs",
-      "run canonical BFS expansion step",
-      "emit canonical patches/metrics unchanged",
-      "repeat until canonical implementation finishes",
-      "surface results under shortest-path-finder id",
-    ],
+    summary: "Same algorithm as Breadth-First Search: layer-by-layer expansion finds a shortest path.",
+    lines: [], // shared with bfs (see SOLVER_PSEUDOCODE_ALIAS_SOURCES)
   },
   "shortest-paths-finder": {
     title: "Shortest Paths Finder (All)",
@@ -275,31 +245,25 @@ export const SOLVER_PSEUDOCODE: Record<SolverPluginId, SolverPseudocodeDoc> = {
       "otherwise wall-follow (right-hand priority) and update turn sum",
       "leave wall-follow mode only when heading matches preferred and turn sum is zero",
       "if goal reached: reconstruct path and finish",
-      "if no move exists: no path",
+      "if no move exists or the move budget is spent: no path",
     ],
   },
   tremaux: {
     title: "Tremaux",
-    summary: "Edge-mark exploration: prefer unmarked passages, then once-marked backtracks.",
+    summary: "Mark every passage walked; never re-enter a passage marked twice.",
     lines: [
-      "start at entrance and mark visited state",
-      "at each step, prefer an unmarked outgoing edge",
-      "if none are unmarked, backtrack on a once-marked edge",
-      "increment traversed edge mark (capped at two)",
-      "if goal reached: reconstruct path and finish",
-      "if no legal move remains: no path",
+      "start at the entrance; the once-marked route holds only the start",
+      "take a random unmarked passage and mark it once",
+      "if it leads to an already-visited cell: turn straight back (now marked twice)",
+      "dead end: walk back along the once-marked route, marking it twice",
+      "goal reached: the once-marked passages are the path",
+      "back at the entrance with no unmarked passages: no path",
     ],
   },
   chain: {
     title: "Chain (Bidirectional BFS)",
-    summary: "Global-map guided chaining between expanding fronts.",
-    lines: [
-      "initialize chained frontiers from both ends",
-      "expand and maintain chain links",
-      "detect link collision between chains",
-      "stitch chain segments into final route",
-      "mark resulting path and finish",
-    ],
+    summary: "Same algorithm as Bidirectional BFS: chains of frontier cells grow from both ends until they link.",
+    lines: [], // shared with bidirectional-bfs (see SOLVER_PSEUDOCODE_ALIAS_SOURCES)
   },
   "q-learning": {
     title: "Q-Learning (RL)",
@@ -376,12 +340,12 @@ export const SOLVER_PSEUDOCODE: Record<SolverPluginId, SolverPseudocodeDoc> = {
     title: "IDA* (Iterative Deepening A*)",
     summary: "Depth-first f-bound search with explicit stack and increasing thresholds.",
     lines: [
-      "initialize threshold = manhattan(start, goal)",
-      "run iterative DFS using explicit frames (no recursion)",
-      "if node f-value exceeds threshold, record candidate next threshold",
-      "if goal reached, reconstruct path and finish",
-      "when stack empties, clear wave overlays and bump threshold",
-      "repeat until solved or no larger threshold exists",
+      "initialize threshold = h(start)",
+      "expand depth-first within the f-bound (skip cells already reached cheaper)",
+      "if f(node) exceeds threshold: prune and remember the smallest excess",
+      "if goal reached: the DFS stack is the path; finish",
+      "when the stack empties: clear the wave and raise threshold",
+      "if nothing exceeded the bound: no path",
     ],
   },
   "potential-field": {
@@ -401,11 +365,11 @@ export const SOLVER_PSEUDOCODE: Record<SolverPluginId, SolverPseudocodeDoc> = {
     summary: "Explore unknown map boundary first, then navigate once goal is known.",
     lines: [
       "reveal start cell and immediate traversable neighbors",
-      "compute frontier cells bordering unknown territory",
-      "in explore phase, BFS to nearest frontier target in known subgraph",
-      "move one step, reveal new neighborhood, and recompute frontier",
-      "once goal is known, switch to navigate phase with known-map BFS",
-      "trace final path when goal is reached",
+      "frontier = known cells bordering unknown territory",
+      "explore: BFS through known cells to the nearest frontier",
+      "move one step and reveal the new neighborhood",
+      "once the goal is known, navigate to it over the known map",
+      "trace final path at the goal (or stop when no frontier remains)",
     ],
   },
   "fringe-search": {
@@ -421,3 +385,29 @@ export const SOLVER_PSEUDOCODE: Record<SolverPluginId, SolverPseudocodeDoc> = {
     ],
   },
 };
+
+/**
+ * Pure aliases delegate to another plugin's stepper, so their trace reports
+ * the canonical implementation's line numbers. They share its pseudocode
+ * (keeping their own title and summary) so the highlighted line always
+ * matches what is running.
+ */
+export const SOLVER_PSEUDOCODE_ALIAS_SOURCES: Partial<
+  Record<SolverPluginId, SolverPluginId>
+> = {
+  chain: "bidirectional-bfs",
+  "collision-solver": "bidirectional-bfs",
+  "blind-alley-sealer": "dead-end-filling",
+  "blind-alley-filler": "dead-end-filling",
+  "flood-fill": "lee-wavefront",
+  "shortest-path-finder": "bfs",
+};
+
+for (const [aliasId, sourceId] of Object.entries(
+  SOLVER_PSEUDOCODE_ALIAS_SOURCES,
+) as Array<[SolverPluginId, SolverPluginId]>) {
+  SOLVER_PSEUDOCODE[aliasId] = {
+    ...SOLVER_PSEUDOCODE[aliasId],
+    lines: [...SOLVER_PSEUDOCODE[sourceId].lines],
+  };
+}

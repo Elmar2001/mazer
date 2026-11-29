@@ -48,25 +48,13 @@ export const GENERATOR_PSEUDOCODE: Record<
   },
   "prim-true": {
     title: "Prim (True Frontier Edges - Random Prim)",
-    summary: "Alias wrapper for Prim (Frontier Edges).",
-    lines: [
-      "delegate stepper creation to prim-frontier-edges",
-      "run canonical frontier-edge Prim step",
-      "emit canonical patches/metrics unchanged",
-      "repeat until canonical implementation finishes",
-      "surface results under prim-true id",
-    ],
+    summary: "Same algorithm as Prim (Frontier Edges): grows the tree by sampling random frontier edges.",
+    lines: [], // shared with prim-frontier-edges (see GENERATOR_PSEUDOCODE_ALIAS_SOURCES)
   },
   "prim-simplified": {
     title: "Prim (Simplified - Randomized Prim)",
-    summary: "Alias wrapper for Randomized Prim.",
-    lines: [
-      "delegate stepper creation to prim",
-      "run canonical frontier-cell Prim step",
-      "emit canonical patches/metrics unchanged",
-      "repeat until canonical implementation finishes",
-      "surface results under prim-simplified id",
-    ],
+    summary: "Same algorithm as Randomized Prim: grows the tree from random frontier cells.",
+    lines: [], // shared with prim (see GENERATOR_PSEUDOCODE_ALIAS_SOURCES)
   },
   "prim-modified": {
     title: "Prim (Modified) (Growing Tree)",
@@ -598,3 +586,25 @@ export const GENERATOR_PSEUDOCODE: Record<
     ],
   },
 };
+
+/**
+ * Pure aliases delegate to another plugin's stepper, so their trace reports
+ * the canonical implementation's line numbers. They share its pseudocode
+ * (keeping their own title and summary) so the highlighted line always
+ * matches what is running.
+ */
+export const GENERATOR_PSEUDOCODE_ALIAS_SOURCES: Partial<
+  Record<GeneratorPluginId, GeneratorPluginId>
+> = {
+  "prim-true": "prim-frontier-edges",
+  "prim-simplified": "prim",
+};
+
+for (const [aliasId, sourceId] of Object.entries(
+  GENERATOR_PSEUDOCODE_ALIAS_SOURCES,
+) as Array<[GeneratorPluginId, GeneratorPluginId]>) {
+  GENERATOR_PSEUDOCODE[aliasId] = {
+    ...GENERATOR_PSEUDOCODE[aliasId],
+    lines: [...GENERATOR_PSEUDOCODE[sourceId].lines],
+  };
+}
