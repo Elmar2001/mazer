@@ -1,6 +1,5 @@
 import {
   carvePatch,
-  neighbors,
   OverlayFlag,
   WallFlag,
   type Grid,
@@ -20,8 +19,18 @@ interface Edge {
   wallB: WallFlag;
 }
 
+/** Reusable buffers for the connectivity check (no per-step allocation). */
+interface SearchScratch {
+  stamp: Uint32Array;
+  side: Uint8Array;
+  generation: number;
+  queueA: number[];
+  queueB: number[];
+}
+
 interface ReverseDeleteContext {
   grid: Grid;
+  scratch: SearchScratch;
   edges: Edge[];
   cursor: number;
   opened: boolean;
@@ -42,6 +51,13 @@ export const reverseDeleteGenerator: GeneratorPlugin<
 
     const context: ReverseDeleteContext = {
       grid,
+      scratch: {
+        stamp: new Uint32Array(grid.cellCount),
+        side: new Uint8Array(grid.cellCount),
+        generation: 0,
+        queueA: [],
+        queueB: [],
+      },
       edges,
       cursor: 0,
       opened: false,
@@ -108,7 +124,7 @@ function stepReverseDelete(context: ReverseDeleteContext) {
     overlaySet: OverlayFlag.Current,
   });
 
-  const removable = hasAlternatePath(context.grid, edge.a, edge.b, edge);
+  const removable = hasAlternatePath(context.grid, edge, context.scratch);
 
   if (removable) {
     patches.push({ index: edge.a, wallSet: edge.wallA });
@@ -143,43 +159,72 @@ function markTouched(
   });
 }
 
-function hasAlternatePath(
-  grid: Grid,
-  start: number,
-  goal: number,
-  blocked: Edge,
-): boolean {
-  const visited = new Uint8Array(grid.cellCount);
-  const queue = [start];
-  let head = 0;
-  visited[start] = 1;
+/**
+ * Is there still a path between the edge's endpoints without the edge?
+ *
+ * Bidirectional BFS that always expands the side with the smaller remaining
+ * queue: the two searches meet quickly when the edge lies on a cycle, and
+ * when it is a bridge the smaller side (often a short dead-end branch) is
+ * exhausted almost immediately. The old single-source BFS explored up to the
+ * whole maze for every edge, which took minutes on a 200x200 grid.
+ */
+function hasAlternatePath(grid: Grid, blocked: Edge, scratch: SearchScratch): boolean {
+  scratch.generation += 1;
+  const generation = scratch.generation;
+  const { stamp, side, queueA, queueB } = scratch;
+  const width = grid.width;
+  queueA.length = 0;
+  queueB.length = 0;
+  queueA.push(blocked.a);
+  queueB.push(blocked.b);
+  stamp[blocked.a] = generation;
+  side[blocked.a] = 1;
+  stamp[blocked.b] = generation;
+  side[blocked.b] = 2;
+  let headA = 0;
+  let headB = 0;
 
-  while (head < queue.length) {
-    const current = queue[head] as number;
-    head += 1;
+  while (headA < queueA.length && headB < queueB.length) {
+    const expandA = queueA.length - headA <= queueB.length - headB;
+    const queue = expandA ? queueA : queueB;
+    const mySide = expandA ? 1 : 2;
+    const current = expandA ? (queueA[headA++] as number) : (queueB[headB++] as number);
+    const walls = grid.walls[current] as number;
+    const x = current % width;
 
-    if (current === goal) {
-      return true;
-    }
+    for (let direction = 0; direction < 4; direction += 1) {
+      let next = -1;
+      if (direction === 0 && (walls & WallFlag.North) === 0 && current >= width) {
+        next = current - width;
+      } else if (direction === 1 && (walls & WallFlag.East) === 0 && x + 1 < width) {
+        next = current + 1;
+      } else if (direction === 2 && (walls & WallFlag.South) === 0 && current + width < grid.cellCount) {
+        next = current + width;
+      } else if (direction === 3 && (walls & WallFlag.West) === 0 && x > 0) {
+        next = current - 1;
+      }
 
-    for (const neighbor of neighbors(grid, current)) {
-      if ((grid.walls[current] & neighbor.direction.wall) !== 0) {
+      if (next === -1) {
         continue;
       }
 
       if (
-        (current === blocked.a && neighbor.index === blocked.b) ||
-        (current === blocked.b && neighbor.index === blocked.a)
+        (current === blocked.a && next === blocked.b) ||
+        (current === blocked.b && next === blocked.a)
       ) {
         continue;
       }
 
-      if (visited[neighbor.index] === 1) {
+      if (stamp[next] === generation) {
+        if (side[next] !== mySide) {
+          return true;
+        }
         continue;
       }
 
-      visited[neighbor.index] = 1;
-      queue.push(neighbor.index);
+      stamp[next] = generation;
+      side[next] = mySide;
+      queue.push(next);
     }
   }
 

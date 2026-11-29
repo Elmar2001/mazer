@@ -26,6 +26,15 @@ interface IsingModelContext {
     edgeCursor: number;
 }
 
+const START_TEMPERATURE = 5.0;
+const COOLING_RATE = 0.99;
+/** Below this temperature almost no uphill flip is accepted: the lattice is frozen. */
+const FROZEN_TEMPERATURE = 0.05;
+/** Iterations needed to cool from START_TEMPERATURE to FROZEN_TEMPERATURE (~459). */
+const ANNEALING_ITERATIONS = Math.ceil(
+    Math.log(FROZEN_TEMPERATURE / START_TEMPERATURE) / Math.log(COOLING_RATE),
+);
+
 export const isingModelGenerator: GeneratorPlugin<
     GeneratorRunOptions,
     AlgorithmStepMeta
@@ -37,11 +46,13 @@ export const isingModelGenerator: GeneratorPlugin<
         const context: IsingModelContext = {
             grid,
             spins: new Int8Array(grid.cellCount),
-            temperature: 5.0, // High starting temp
-            coolingRate: 0.99,
+            temperature: START_TEMPERATURE, // High starting temp
+            coolingRate: COOLING_RATE,
             phase: "annealing",
             iterations: 0,
-            maxIterations: Math.floor(grid.cellCount * 2), // Annealing steps proportional to size
+            // Anneal until the lattice freezes; iterating longer (the old
+            // `cellCount * 2`) only produced visually empty steps.
+            maxIterations: Math.min(Math.floor(grid.cellCount * 2), ANNEALING_ITERATIONS),
             parent: new Int32Array(grid.cellCount),
             rank: new Uint8Array(grid.cellCount),
             edges: [],
@@ -61,13 +72,14 @@ export const isingModelGenerator: GeneratorPlugin<
 };
 
 function calculateEnergy(grid: Grid, spins: Int8Array, index: number, spinValue: number): number {
-    const nbrs = neighbors(grid, index);
+    // Allocation-free neighbour scan: this runs millions of times on large grids.
+    const width = grid.width;
+    const x = index % width;
     let sameSpins = 0;
-    for (const n of nbrs) {
-        if (spins[n.index] === spinValue) {
-            sameSpins++;
-        }
-    }
+    if (index >= width && spins[index - width] === spinValue) sameSpins++;
+    if (index + width < grid.cellCount && spins[index + width] === spinValue) sameSpins++;
+    if (x > 0 && spins[index - 1] === spinValue) sameSpins++;
+    if (x + 1 < width && spins[index + 1] === spinValue) sameSpins++;
     // We want strings to form, so having exactly 2 neighbors of the same spin is lowest energy
     // E = (sameSpins - 2)^2
     return (sameSpins - 2) * (sameSpins - 2);
